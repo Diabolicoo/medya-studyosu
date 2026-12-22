@@ -1,0 +1,12 @@
+﻿bin/
+obj/
+publish/
+temp_uploads/
+Ciktilar/
+data/
+Izlenen/
+.venv/
+test_media/
+test_results/
+MedyaStudyosu.Tests/bin/
+MedyaStudyosu.Tests/obj/

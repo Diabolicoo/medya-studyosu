@@ -1,0 +1,1032 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Medya &amp; Belge Stüdyosu</title>
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="18" height="18" rx="4"/>
+            <path d="M8 15l3-3 2 2 3-4"/>
+            <circle cx="9" cy="8.5" r="1.2"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Medya Stüdyosu</div>
+          <div class="brand-sub">Yerel · Çevrimdışı · Hızlı</div>
+        </div>
+      </div>
+
+      <nav class="nav" role="tablist">
+        <button class="nav-item active" data-tab="image" role="tab">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>
+          </svg>
+          <span>Resim &amp; Fotoğraf</span>
+        </button>
+
+        <button class="nav-item" data-tab="video" role="tab">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="5" width="15" height="14" rx="2"/><path d="M17 10l5-3v10l-5-3z"/>
+          </svg>
+          <span>Video &amp; GIF</span>
+        </button>
+
+        <button class="nav-item" data-tab="audio" role="tab">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
+          </svg>
+          <span>Ses &amp; Müzik</span>
+        </button>
+
+        <button class="nav-item" data-tab="doc" role="tab">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/>
+          </svg>
+          <span>Belge &amp; Office</span>
+        </button>
+
+        <button class="nav-item" data-tab="pdf-latex" role="tab">
+          <span class="nav-sigma">∑</span>
+          <span>PDF &amp; LaTeX Stüdyo</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pills" id="statusPills">
+          <div class="status-pill"><span class="dot"></span><span>FFmpeg kontrol ediliyor…</span></div>
+          <div class="status-pill"><span class="dot"></span><span>PDF/LaTeX kontrol ediliyor…</span></div>
+        </div>
+        <button class="btn btn-ghost btn-block" id="btnOpenWatch">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
+          </svg>
+          <span>İzlenen Klasör</span>
+        </button>
+        <button class="btn btn-ghost btn-block" id="btnOpenOutputs">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+          </svg>
+          <span>Çıktı Klasörünü Aç</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-area">
+      <!-- Standard Batch Converter Workspace (Image / Video / Audio / Doc) -->
+      <section class="workspace active" id="ws-converter">
+        <header class="ws-header">
+          <div>
+            <h1 id="wsTitle">Resim &amp; Fotoğraf Sıkıştırma ve Dönüştürme</h1>
+            <p id="wsDesc">JPG, PNG, WEBP, AVIF, JXL, BMP, TIFF, GIF, ICO formatlarını sıkıştırın veya dönüştürün.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary" id="btnZipAll" disabled>Tümünü ZIP İndir</button>
+            <button class="btn btn-primary" id="btnStartBatch" disabled>Tümünü Başlat</button>
+          </div>
+        </header>
+
+        <div class="converter-grid">
+          <div class="left-col">
+            <!-- Smart Dropzone -->
+            <div class="dropzone" id="dropzone" tabindex="0">
+              <input type="file" id="fileInput" multiple hidden />
+              <div class="dz-icon">
+                <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+              </div>
+              <div class="dz-title" id="dzTitle">Dosyaları buraya sürükleyin veya tıklayıp seçin</div>
+              <div class="dz-hint" id="dzHint">Birden fazla dosyayı aynı anda ekleyebilirsiniz. Dosyalarınız bilgisayarınızdan dışarı çıkmaz.</div>
+            </div>
+
+            <!-- Smart Notice Banner -->
+            <div class="smart-banner hidden" id="smartBanner"></div>
+
+            <!-- Uploaded Pending Files -->
+            <div class="panel hidden" id="pendingPanel">
+              <div class="panel-head">
+                <h3>Eklenen Dosyalar (<span id="pendingCount">0</span>)</h3>
+                <button class="btn btn-text" id="btnClearPending">Listeyi Temizle</button>
+              </div>
+              <div class="pending-list" id="pendingList"></div>
+            </div>
+
+            <!-- Inline Trim Video Preview -->
+            <div class="panel hidden" id="trimPreviewPanel">
+              <div class="panel-head">
+                <h3 id="trimPreviewTitle">Kırpma Önizlemesi</h3>
+                <button class="btn btn-text" id="btnCloseTrimPreview">Kapat</button>
+              </div>
+              <video id="trimVideoEl" controls class="trim-video"></video>
+              <div class="trim-actions">
+                <button class="btn btn-secondary btn-sm" id="btnSetTrimStart">Başlangıcı Şimdiki Zaman Yap</button>
+                <button class="btn btn-secondary btn-sm" id="btnSetTrimEnd">Bitişi Şimdiki Zaman Yap</button>
+              </div>
+            </div>
+
+            <!-- Jobs Queue -->
+            <div class="panel">
+              <div class="panel-head">
+                <h3>İşlem Kuyruğu &amp; Tamamlananlar (<span id="jobsCount">0</span>)</h3>
+                <div class="panel-head-actions">
+                  <button class="btn btn-text" id="btnClearHistory">Geçmişi Temizle</button>
+                </div>
+              </div>
+              <div class="jobs-list" id="jobsList">
+                <div class="empty-state">Henüz başlatılmış bir işlem yok. Dosya ekleyip <strong>Tümünü Başlat</strong> butonuna tıklayın.</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Context-Aware Settings Sidebar -->
+          <aside class="settings-panel">
+            <h3 class="settings-title">İşlem Ayarları</h3>
+
+            <!-- Saved Presets Bar -->
+            <div class="preset-bar">
+              <select id="presetSelect" title="Kayıtlı hazır ayarlar">
+                <option value="">Hazır ayarlar…</option>
+              </select>
+              <button class="btn btn-secondary btn-sm" id="btnSavePreset" title="Mevcut ayarları kaydet">Kaydet</button>
+              <button class="btn btn-ghost btn-sm" id="btnDeletePreset" title="Seçili hazır ayarı sil">Sil</button>
+            </div>
+
+            <!-- Image Settings -->
+            <div class="settings-group" data-settings="image">
+              <label class="field">
+                <span>Hedef Format</span>
+                <select id="imgFormat">
+                  <option value="webp" selected>WEBP (En iyi web sıkıştırması)</option>
+                  <option value="original">Orijinal Formatı Koru</option>
+                  <option value="jpg">JPG / JPEG</option>
+                  <option value="png">PNG (Akıllı palet sıkıştırma)</option>
+                  <option value="avif">AVIF (Yeni nesil ultra küçük)</option>
+                  <option value="jxl">JXL (JPEG XL)</option>
+                  <option value="bmp">BMP</option>
+                  <option value="tiff">TIFF</option>
+                  <option value="gif">GIF (Statik)</option>
+                  <option value="ico">ICO (Windows simgesi)</option>
+                  <option value="favicon_pack">Favicon Paketi (ZIP)</option>
+                  <option value="pdf">Tek PDF Dosyası (Birleştir)</option>
+                  <option value="pptx">PowerPoint Sunusu (.pptx)</option>
+                </select>
+              </label>
+
+              <div class="preset-row">
+                <button class="chip" data-img-preset="max">Maks. Sıkıştırma</button>
+                <button class="chip active" data-img-preset="balanced">Dengeli</button>
+                <button class="chip" data-img-preset="high">Yüksek Kalite</button>
+              </div>
+
+              <label class="field">
+                <div class="field-label-row">
+                  <span>Kalite</span>
+                  <strong id="imgQualityVal">80%</strong>
+                </div>
+                <input type="range" id="imgQuality" min="10" max="100" value="80" />
+              </label>
+
+              <label class="field">
+                <span>Hedef Boyut (KB, yalnızca JPG/WEBP)</span>
+                <input type="number" id="imgTargetKb" placeholder="Opsiyonel (örn. 150)" min="10" max="50000" />
+              </label>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Ölçek</span>
+                  <select id="imgScale">
+                    <option value="100" selected>%100 (Orijinal)</option>
+                    <option value="75">%75</option>
+                    <option value="50">%50</option>
+                    <option value="25">%25</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Kırp (En-Boy)</span>
+                  <select id="imgCrop">
+                    <option value="original" selected>Orijinal</option>
+                    <option value="1:1">1:1 (Kare)</option>
+                    <option value="4:3">4:3</option>
+                    <option value="3:2">3:2</option>
+                    <option value="16:9">16:9</option>
+                    <option value="9:16">9:16</option>
+                    <option value="4:5">4:5</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Maks. Genişlik (px)</span>
+                  <input type="number" id="imgMaxW" placeholder="Opsiyonel" min="16" max="12000" />
+                </label>
+                <label class="field">
+                  <span>Maks. Yükseklik (px)</span>
+                  <input type="number" id="imgMaxH" placeholder="Opsiyonel" min="16" max="12000" />
+                </label>
+              </div>
+
+              <label class="field">
+                <span>Döndür</span>
+                <select id="imgRotate">
+                  <option value="0" selected>Döndürme (0°)</option>
+                  <option value="90">Sağa 90°</option>
+                  <option value="180">180°</option>
+                  <option value="270">Sola 90°</option>
+                </select>
+              </label>
+
+              <label class="checkbox-row">
+                <input type="checkbox" id="imgStripMeta" checked />
+                <span>EXIF / konum meta verilerini temizle</span>
+              </label>
+            </div>
+
+            <!-- Video Settings -->
+            <div class="settings-group hidden" data-settings="video">
+              <label class="field">
+                <span>İşlem</span>
+                <select id="vidOp">
+                  <option value="convert" selected>Dönüştür / Sıkıştır</option>
+                  <option value="video_concat">Klipleri Birleştir (Tek MP4)</option>
+                </select>
+              </label>
+
+              <label class="field" id="vidFormatWrap">
+                <span>Hedef Format</span>
+                <select id="vidFormat">
+                  <option value="mp4_h264" selected>MP4 (H.264 — Her yerde açılır)</option>
+                  <option value="mp4_h265">MP4 (H.265/HEVC — Çok küçük)</option>
+                  <option value="webm">WEBM (VP9)</option>
+                  <option value="mkv">MKV</option>
+                  <option value="mov">MOV</option>
+                  <option value="avi">AVI</option>
+                  <option value="gif">Hareketli GIF (Yüksek kalite palet)</option>
+                  <option value="webp_anim">Hareketli WEBP</option>
+                  <option value="thumb_jpg">Kapak Karesi (JPG)</option>
+                  <option value="sheet_jpg">Önizleme Kareleri 4×4 (JPG)</option>
+                  <option value="frames_zip">Her N sn'de Kare (ZIP)</option>
+                  <option value="srt">Altyazıyı Çıkar (SRT)</option>
+                </select>
+              </label>
+
+              <label class="field hidden" id="vidFrameTimeWrap">
+                <span>Kare Zamanı (sn, boş = orta)</span>
+                <input type="number" id="vidFrameTime" min="0" step="0.1" placeholder="Otomatik (ortası)" />
+              </label>
+
+              <label class="field hidden" id="vidFrameIntervalWrap">
+                <span>Kare Aralığı (sn)</span>
+                <input type="number" id="vidFrameInterval" min="0.2" step="0.5" value="1" />
+              </label>
+
+              <label class="field" id="vidEncoderWrap">
+                <span>Kodlayıcı (Donanım Hızlandırma)</span>
+                <select id="vidEncoder">
+                  <option value="cpu" selected>CPU (En yüksek kalite)</option>
+                  <option value="auto">Otomatik (GPU varsa)</option>
+                </select>
+              </label>
+
+              <div class="preset-row">
+                <button class="chip" data-vid-preset="small">Çok Küçük (WhatsApp)</button>
+                <button class="chip active" data-vid-preset="balanced">Dengeli</button>
+                <button class="chip" data-vid-preset="high">Yüksek Kalite</button>
+              </div>
+
+              <label class="field">
+                <div class="field-label-row">
+                  <span>Sıkıştırma (CRF — düşük = daha net)</span>
+                  <strong id="vidCrfVal">26</strong>
+                </div>
+                <input type="range" id="vidCrf" min="18" max="38" value="26" />
+              </label>
+
+              <label class="field">
+                <span>Hedef Boyut (MB) — 2 geçişli</span>
+                <input type="number" id="vidTargetMb" min="0.2" step="0.5" placeholder="Opsiyonel (örn. 25)" />
+              </label>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Çözünürlük</span>
+                  <select id="vidRes">
+                    <option value="original" selected>Orijinal</option>
+                    <option value="1080">1080p</option>
+                    <option value="720">720p</option>
+                    <option value="480">480p</option>
+                    <option value="360">360p</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>FPS</span>
+                  <select id="vidFps">
+                    <option value="original" selected>Orijinal</option>
+                    <option value="60">60</option>
+                    <option value="30">30</option>
+                    <option value="24">24</option>
+                    <option value="15">15 (GIF ideal)</option>
+                    <option value="10">10</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>En-Boy Oranı</span>
+                  <select id="vidAspect">
+                    <option value="original" selected>Orijinal</option>
+                    <option value="16:9">16:9 (Yatay)</option>
+                    <option value="9:16">9:16 (Reels/Shorts)</option>
+                    <option value="1:1">1:1 (Kare)</option>
+                    <option value="4:5">4:5 (Dikey)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Uydurma</span>
+                  <select id="vidAspectMode">
+                    <option value="crop" selected>Kırp</option>
+                    <option value="pad">Siyah bant</option>
+                  </select>
+                </label>
+              </div>
+
+              <label class="field">
+                <span>Oynatma Hızı</span>
+                <select id="vidSpeed">
+                  <option value="0.5">0.5× (Yavaş)</option>
+                  <option value="0.75">0.75×</option>
+                  <option value="1" selected>1× (Normal)</option>
+                  <option value="1.25">1.25×</option>
+                  <option value="1.5">1.5×</option>
+                  <option value="2">2× (Hızlı)</option>
+                  <option value="4">4× (Çok hızlı)</option>
+                </select>
+              </label>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Başlangıç (sn)</span>
+                  <input type="number" id="vidStart" min="0" step="0.1" placeholder="0" />
+                </label>
+                <label class="field">
+                  <span>Bitiş (sn)</span>
+                  <input type="number" id="vidEnd" min="0" step="0.1" placeholder="Sonu" />
+                </label>
+              </div>
+
+              <div class="field">
+                <span>Altyazı Göm (.srt / .ass / .vtt)</span>
+                <div class="side-file-row">
+                  <input type="file" id="subInput" accept=".srt,.ass,.ssa,.vtt" hidden />
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnPickSub">Altyazı Seç</button>
+                  <div class="side-file-chip hidden" id="subChip">
+                    <span id="subChipName"></span>
+                    <button type="button" id="btnClearSub" title="Kaldır">×</button>
+                  </div>
+                </div>
+              </div>
+
+              <label class="checkbox-row">
+                <input type="checkbox" id="vidMute" />
+                <span>Sesi tamamen kaldır (sessiz video)</span>
+              </label>
+            </div>
+
+            <!-- Shared Watermark Group (Image + Video) -->
+            <div class="settings-group" data-settings-multi="image video">
+              <div class="settings-divider">Filigran / Logo</div>
+              <label class="field">
+                <span>Filigran Metni</span>
+                <input type="text" id="wmText" placeholder="Opsiyonel (örn. © Ad Soyad)" />
+              </label>
+              <div class="field">
+                <span>veya Logo Görseli</span>
+                <div class="side-file-row">
+                  <input type="file" id="wmImageInput" accept="image/*" hidden />
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnPickWmImg">Logo Seç</button>
+                  <div class="side-file-chip hidden" id="wmImgChip">
+                    <span id="wmImgChipName"></span>
+                    <button type="button" id="btnClearWmImg" title="Kaldır">×</button>
+                  </div>
+                </div>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span>Konum</span>
+                  <select id="wmPosition">
+                    <option value="br" selected>Sağ Alt</option>
+                    <option value="bl">Sol Alt</option>
+                    <option value="tr">Sağ Üst</option>
+                    <option value="tl">Sol Üst</option>
+                    <option value="center">Orta</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Logo Boyutu (%)</span>
+                  <input type="number" id="wmScale" min="3" max="80" value="15" />
+                </label>
+              </div>
+              <label class="field">
+                <div class="field-label-row">
+                  <span>Saydamlık</span>
+                  <strong id="wmOpacityVal">60%</strong>
+                </div>
+                <input type="range" id="wmOpacity" min="5" max="100" value="60" />
+              </label>
+            </div>
+
+            <!-- Audio Settings -->
+            <div class="settings-group hidden" data-settings="audio">
+              <div class="info-note">İpucu: <strong>MP4, MKV, MOV</strong> gibi video dosyalarını buraya sürükleyerek içindeki sesi MP3/WAV/FLAC olarak ayıklayabilirsiniz.</div>
+              <label class="field">
+                <span>İşlem</span>
+                <select id="audOp">
+                  <option value="convert" selected>Dönüştür / Sıkıştır</option>
+                  <option value="audio_concat">Ses Dosyalarını Birleştir</option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span>Hedef Ses Formatı</span>
+                <select id="audFormat">
+                  <option value="mp3" selected>MP3</option>
+                  <option value="m4a">M4A / AAC</option>
+                  <option value="opus">OPUS (Çok küçük boyut)</option>
+                  <option value="ogg">OGG Vorbis</option>
+                  <option value="flac">FLAC (Kayıpsız)</option>
+                  <option value="wav">WAV (Sıkıştırmasız)</option>
+                </select>
+              </label>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Bit Hızı</span>
+                  <select id="audBitrate">
+                    <option value="64k">64 kbps (Konuşma)</option>
+                    <option value="128k" selected>128 kbps (Standart)</option>
+                    <option value="192k">192 kbps (Yüksek)</option>
+                    <option value="320k">320 kbps (Maks.)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Kanallar</span>
+                  <select id="audChannels">
+                    <option value="original" selected>Orijinal</option>
+                    <option value="2">Stereo (2)</option>
+                    <option value="1">Mono (1)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Başlangıç (sn)</span>
+                  <input type="number" id="audStart" min="0" step="0.1" placeholder="0" />
+                </label>
+                <label class="field">
+                  <span>Bitiş (sn)</span>
+                  <input type="number" id="audEnd" min="0" step="0.1" placeholder="Sonu" />
+                </label>
+              </div>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Fade In (sn)</span>
+                  <input type="number" id="audFadeIn" min="0" step="0.5" value="0" />
+                </label>
+                <label class="field">
+                  <span>Fade Out (sn)</span>
+                  <input type="number" id="audFadeOut" min="0" step="0.5" value="0" />
+                </label>
+              </div>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Ses Seviyesi (dB)</span>
+                  <input type="number" id="audVolume" min="-20" max="20" step="0.5" value="0" />
+                </label>
+                <label class="field">
+                  <span>Hız</span>
+                  <select id="audSpeed">
+                    <option value="0.5">0.5×</option>
+                    <option value="0.75">0.75×</option>
+                    <option value="1" selected>1× (Normal)</option>
+                    <option value="1.25">1.25×</option>
+                    <option value="1.5">1.5×</option>
+                    <option value="2">2×</option>
+                  </select>
+                </label>
+              </div>
+
+              <label class="checkbox-row">
+                <input type="checkbox" id="audNormalize" />
+                <span>Ses seviyesini dengele (Loudnorm)</span>
+              </label>
+
+              <label class="checkbox-row">
+                <input type="checkbox" id="audTrimSilence" />
+                <span>Baştaki ve sondaki sessizliği kırp</span>
+              </label>
+            </div>
+
+            <!-- Document Settings -->
+            <div class="settings-group hidden" data-settings="doc">
+              <div class="mode-cards" id="docModeCards">
+                <button class="mode-card" data-doc-op="convert" data-doc-fmt="pdf">
+                  <strong>Office → PDF</strong>
+                  <span>Word, Excel, PPT, ODF</span>
+                </button>
+                <button class="mode-card active" data-doc-op="convert" data-doc-fmt="docx">
+                  <strong>PDF → Word (.docx)</strong>
+                  <span>Düzenlenebilir DOCX</span>
+                </button>
+                <button class="mode-card" data-doc-op="convert" data-doc-fmt="xlsx">
+                  <strong>PDF / Veri → Excel</strong>
+                  <span>XLSX, XLS, ODS, Access</span>
+                </button>
+                <button class="mode-card" data-doc-op="convert" data-doc-fmt="pptx">
+                  <strong>PDF / Sunu → PPTX</strong>
+                  <span>PPT, ODP, Resimler</span>
+                </button>
+                <button class="mode-card" data-doc-op="convert" data-doc-fmt="png">
+                  <strong>Belge/Slayt → Resim</strong>
+                  <span>PNG / JPG (ZIP)</span>
+                </button>
+                <button class="mode-card" data-doc-op="pdf_compress" data-doc-fmt="pdf">
+                  <strong>PDF Sıkıştır</strong>
+                  <span>Boyutu küçült</span>
+                </button>
+                <button class="mode-card" data-doc-op="pdf_merge" data-doc-fmt="pdf">
+                  <strong>PDF Birleştir</strong>
+                  <span>PDF, Office, Resim → PDF</span>
+                </button>
+                <button class="mode-card" data-doc-op="pdf_split" data-doc-fmt="pdf">
+                  <strong>PDF Sayfa Ayır</strong>
+                  <span>Belirli sayfaları çıkar</span>
+                </button>
+                <button class="mode-card" data-doc-op="pdf_protect" data-doc-fmt="pdf">
+                  <strong>🔒 PDF Şifrele</strong>
+                  <span>AES-256 parola koy</span>
+                </button>
+                <button class="mode-card" data-doc-op="pdf_unlock" data-doc-fmt="pdf">
+                  <strong>🔓 Şifre Kaldır</strong>
+                  <span>Parolayı temizle</span>
+                </button>
+                <button class="mode-card" data-doc-op="pdf_stamp" data-doc-fmt="pdf">
+                  <strong>Damga &amp; Numara</strong>
+                  <span>Üst-alt bilgi / filigran</span>
+                </button>
+                <button class="mode-card" data-doc-op="pdf_ocr" data-doc-fmt="pdf">
+                  <strong>OCR</strong>
+                  <span>Taranmış → Aranabilir</span>
+                </button>
+                <button class="mode-card" data-doc-op="pdf_extract_images" data-doc-fmt="pdf">
+                  <strong>Görselleri Çıkar</strong>
+                  <span>Gömülü resimler (ZIP)</span>
+                </button>
+                <button class="mode-card" data-doc-op="pdf_metadata" data-doc-fmt="pdf">
+                  <strong>Meta Veri Düzenle</strong>
+                  <span>Başlık / yazar / temizle</span>
+                </button>
+              </div>
+
+              <label class="field">
+                <span>Hedef Format (Tüm Office &amp; Belge Türleri)</span>
+                <select id="docFormat">
+                  <optgroup label="PDF &amp; Görsel">
+                    <option value="pdf">PDF Belgesi (.pdf)</option>
+                    <option value="png">PNG Sayfa / Slayt Görseli (.png)</option>
+                    <option value="jpg">JPG Sayfa / Slayt Görseli (.jpg)</option>
+                  </optgroup>
+                  <optgroup label="Microsoft Word &amp; Metin">
+                    <option value="docx" selected>Microsoft Word (.docx)</option>
+                    <option value="doc">Word 97-2003 (.doc)</option>
+                    <option value="rtf">Zengin Metin (.rtf)</option>
+                    <option value="odt">OpenDocument Metin (.odt)</option>
+                  </optgroup>
+                  <optgroup label="Microsoft Excel &amp; Tablo">
+                    <option value="xlsx">Microsoft Excel (.xlsx)</option>
+                    <option value="xls">Excel 97-2003 (.xls)</option>
+                    <option value="ods">OpenDocument Tablo (.ods)</option>
+                    <option value="csv">CSV Tablo (.csv)</option>
+                    <option value="tsv">TSV Tablo (.tsv)</option>
+                  </optgroup>
+                  <optgroup label="Microsoft PowerPoint &amp; Sunum">
+                    <option value="pptx">Microsoft PowerPoint (.pptx)</option>
+                    <option value="ppt">PowerPoint 97-2003 (.ppt)</option>
+                    <option value="odp">OpenDocument Sunum (.odp)</option>
+                  </optgroup>
+                  <optgroup label="Web, Kod &amp; Veri">
+                    <option value="html">HTML (.html)</option>
+                    <option value="md">Markdown (.md)</option>
+                    <option value="txt">Düz Metin (.txt)</option>
+                    <option value="tex">LaTeX (.tex)</option>
+                    <option value="json">JSON (.json)</option>
+                    <option value="xml">XML (.xml)</option>
+                  </optgroup>
+                </select>
+              </label>
+
+              <label class="field hidden" id="docCompressWrap">
+                <span>PDF Sıkıştırma Seviyesi</span>
+                <select id="docCompressMode">
+                  <option value="low">Hafif (Kayıpsız stream optimizasyonu)</option>
+                  <option value="balanced" selected>Dengeli (Önerilen)</option>
+                  <option value="max">Maksimum (En küçük dosya boyutu)</option>
+                </select>
+              </label>
+
+              <label class="field hidden" id="docRangeWrap">
+                <span>Sayfa Aralığı (örn. 1-3, 5, 7-9)</span>
+                <input type="text" id="docPageRange" placeholder="Tümü (boş bırakılabilir)" />
+              </label>
+
+              <div class="hidden" id="docSplitWrap">
+                <label class="checkbox-row">
+                  <input type="checkbox" id="docSplitIndividual" />
+                  <span>Her sayfayı ayrı PDF olarak ZIP'le</span>
+                </label>
+              </div>
+
+              <label class="field hidden" id="docDpiWrap">
+                <span>Çıktı Çözünürlüğü (DPI)</span>
+                <select id="docDpi">
+                  <option value="120">120 DPI (Hızlı / küçük)</option>
+                  <option value="180" selected>180 DPI (Dengeli)</option>
+                  <option value="240">240 DPI (Yüksek)</option>
+                  <option value="300">300 DPI (Baskı kalitesi)</option>
+                </select>
+              </label>
+
+              <div class="settings-group hidden" id="docPasswordWrap">
+                <label class="field">
+                  <span>Parola</span>
+                  <input type="password" id="docPassword" placeholder="PDF parolası" />
+                </label>
+                <label class="field" id="docOwnerPwWrap">
+                  <span>Sahip Parolası (Opsiyonel)</span>
+                  <input type="password" id="docOwnerPassword" placeholder="Boşsa aynı parola kullanılır" />
+                </label>
+              </div>
+
+              <div class="settings-group hidden" id="docStampWrap">
+                <label class="checkbox-row">
+                  <input type="checkbox" id="docNumberPages" checked />
+                  <span>Sayfa numarası ekle</span>
+                </label>
+                <div class="field-row">
+                  <label class="field">
+                    <span>Biçim</span>
+                    <input type="text" id="docNumberFormat" value="{n} / {total}" />
+                  </label>
+                  <label class="field">
+                    <span>Başlangıç</span>
+                    <input type="number" id="docNumberStart" value="1" min="1" />
+                  </label>
+                </div>
+                <label class="field">
+                  <span>Numara Konumu</span>
+                  <select id="docNumberPosition">
+                    <option value="bc" selected>Alt Orta</option>
+                    <option value="br">Alt Sağ</option>
+                    <option value="bl">Alt Sol</option>
+                    <option value="tc">Üst Orta</option>
+                    <option value="tr">Üst Sağ</option>
+                    <option value="tl">Üst Sol</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Üst Bilgi</span>
+                  <input type="text" id="docHeaderText" placeholder="Opsiyonel" />
+                </label>
+                <label class="field">
+                  <span>Alt Bilgi</span>
+                  <input type="text" id="docFooterText" placeholder="Opsiyonel" />
+                </label>
+                <label class="field">
+                  <span>Çapraz Filigran Metni</span>
+                  <input type="text" id="docWatermarkText" placeholder="Örn. TASLAK / GİZLİ" />
+                </label>
+                <label class="field">
+                  <div class="field-label-row">
+                    <span>Filigran Saydamlığı</span>
+                    <strong id="docWmOpacityVal">15%</strong>
+                  </div>
+                  <input type="range" id="docWmOpacity" min="5" max="80" value="15" />
+                </label>
+              </div>
+
+              <div class="settings-group hidden" id="docOcrWrap">
+                <label class="field">
+                  <span>OCR Dili</span>
+                  <select id="docOcrLanguage">
+                    <option value="tur+eng" selected>Türkçe + İngilizce</option>
+                    <option value="tur">Yalnızca Türkçe</option>
+                    <option value="eng">Yalnızca İngilizce</option>
+                  </select>
+                </label>
+                <div class="info-note hidden" id="docOcrMissingNote">
+                  Tesseract dil dosyaları bulunamadı. Türkçe dil paketiyle Tesseract kurun veya <code>.traineddata</code> dosyalarını proje içindeki <code>tessdata</code> klasörüne koyun.
+                </div>
+              </div>
+
+              <div class="settings-group hidden" id="docMetaWrap">
+                <label class="checkbox-row">
+                  <input type="checkbox" id="docClearMeta" />
+                  <span>Tüm meta verileri temizle</span>
+                </label>
+                <label class="field">
+                  <span>Başlık</span>
+                  <input type="text" id="docMetaTitle" placeholder="Opsiyonel" />
+                </label>
+                <label class="field">
+                  <span>Yazar</span>
+                  <input type="text" id="docMetaAuthor" placeholder="Opsiyonel" />
+                </label>
+                <label class="field">
+                  <span>Konu</span>
+                  <input type="text" id="docMetaSubject" placeholder="Opsiyonel" />
+                </label>
+                <label class="field">
+                  <span>Anahtar Kelimeler</span>
+                  <input type="text" id="docMetaKeywords" placeholder="Virgülle ayırın" />
+                </label>
+              </div>
+            </div>
+
+            <!-- Common Rename Pattern -->
+            <div class="settings-group" data-settings-multi="image video audio doc">
+              <div class="settings-divider">Çıktı Dosya Adı</div>
+              <label class="field">
+                <span>Çıktı Adı Şablonu</span>
+                <input type="text" id="renamePattern" placeholder="tatil_{n}" />
+                <span class="field-hint">{n} sıra, {name} orijinal ad, {date} tarih</span>
+              </label>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- Workspace 5: Interactive PDF & LaTeX Studio -->
+      <section class="workspace" id="ws-pdf-latex">
+        <header class="ws-header compact">
+          <div class="mode-switch">
+            <button class="switch-btn active" id="btnModeDirectPdf">PDF Üzerinde Direkt Düzenle</button>
+            <button class="switch-btn" id="btnModeTexSource">LaTeX (.tex) Kaynak Editörü</button>
+          </div>
+          <div class="header-actions" id="pdfStudioActions">
+            <input type="file" id="pdfEditorFileInput" accept=".pdf" hidden />
+            <button class="btn btn-secondary" id="btnOpenPdfInEditor">PDF Aç</button>
+            <button class="btn btn-secondary" id="btnPdfToTex" disabled>.tex Olarak Düzenle</button>
+            <button class="btn btn-primary" id="btnExportEditedPdf" disabled>PDF'i Kaydet &amp; İndir</button>
+          </div>
+          <div class="header-actions hidden" id="texStudioActions">
+            <input type="file" id="texFileInput" accept=".tex,.txt" hidden />
+            <button class="btn btn-secondary" id="btnUploadTex">.tex Yükle</button>
+            <button class="btn btn-secondary" id="btnCompileTexPreview">Önizlemeyi Yenile</button>
+            <button class="btn btn-primary" id="btnCompileTexPdf">PDF Olarak Derle &amp; İndir</button>
+          </div>
+        </header>
+
+        <!-- Mode A: Direct On-PDF Visual & LaTeX Editor -->
+        <div class="pdf-editor-shell" id="directPdfMode">
+          <!-- Toolbar -->
+          <div class="editor-toolbar">
+            <div class="tool-group">
+              <button class="tool-btn active" data-tool="text-edit" title="PDF üzerindeki mevcut yazılara tıklayıp doğrudan değiştirin">✏️ Metin Düzenle</button>
+              <button class="tool-btn" data-tool="latex" title="Sayfaya vektör Computer Modern LaTeX formülü ekleyin veya eski denklemi kapatıp değiştirin">∑ LaTeX Denklem</button>
+              <button class="tool-btn" data-tool="new-text" title="Yeni metin kutusu ekle">🔤 Metin Kutusu</button>
+              <button class="tool-btn" data-tool="whiteout" title="Alanı beyazlat / sil">🩹 Silgi</button>
+              <button class="tool-btn" data-tool="highlight" title="Sarı vurgula">🖍️ Vurgula</button>
+              <button class="tool-btn" data-tool="image" title="Resim veya imza ekle">🖼️ Resim</button>
+              <button class="tool-btn" id="btnDrawSignature" title="Fareyle imza çizin ve ekleyin">✍️ İmza Çiz</button>
+              <input type="file" id="overlayImageInput" accept="image/*" hidden />
+            </div>
+
+            <div class="tool-group style-group">
+              <select id="edFontFamily" title="Yazı Tipi">
+                <option value="serif">LaTeX Serif (Times/CM)</option>
+                <option value="sans">Sans-Serif (Arial)</option>
+                <option value="mono">Monospace (Consolas)</option>
+              </select>
+              <input type="number" id="edFontSize" value="12" min="6" max="72" title="Yazı boyutu (pt)" style="width:58px" />
+              <input type="color" id="edColor" value="#000000" title="Renk" />
+              <button class="btn btn-ghost btn-sm" id="btnEdBold" title="Kalın"><strong>B</strong></button>
+              <button class="btn btn-ghost btn-sm" id="btnEdItalic" title="İtalik"><em>I</em></button>
+            </div>
+
+            <div class="tool-group find-replace-group">
+              <input type="text" id="findInput" placeholder="Ara…" />
+              <input type="text" id="replaceInput" placeholder="Değiştir…" />
+              <label class="checkbox-row" style="font-size:11.5px;gap:4px" title="Büyük/küçük harf duyarlı">
+                <input type="checkbox" id="findCase" /><span>Aa</span>
+              </label>
+              <button class="btn btn-secondary btn-sm" id="btnReplaceAll">Tümünü Değiştir</button>
+            </div>
+
+            <div class="tool-group">
+              <button class="btn btn-ghost btn-sm" id="btnZoomOut" title="Uzaklaştır">−</button>
+              <span class="zoom-label" id="pdfZoomLabel">100%</span>
+              <button class="btn btn-ghost btn-sm" id="btnZoomIn" title="Yakınlaştır">+</button>
+              <button class="btn btn-ghost btn-sm" id="btnPdfUndo" title="Geri al (Ctrl+Z)">↶ Geri Al</button>
+              <button class="btn btn-ghost btn-sm" id="btnPdfRedo" title="Yinele (Ctrl+Y)">↷ Yinele</button>
+            </div>
+          </div>
+
+          <div class="pdf-editor-body">
+            <!-- Left Thumbnails -->
+            <aside class="pdf-thumbs" id="pdfThumbs">
+              <div class="thumbs-empty">PDF dosyası açılmadı</div>
+            </aside>
+
+            <!-- Center Canvas -->
+            <div class="pdf-canvas-scroll" id="pdfCanvasScroll">
+              <div class="pdf-empty-hero" id="pdfEmptyHero">
+                <div class="hero-icon">∑</div>
+                <h2>Herhangi bir PDF veya LaTeX PDF dosyasını direkt düzenleyin</h2>
+                <p>Mevcut satırlara tıklayıp yazıları Türkçe karakter desteğiyle doğrudan değiştirin; eski formüllerin üzerine yeni vektör Computer Modern LaTeX denklemleri yerleştirin; sayfaları döndürün, sıralayın veya silin.</p>
+                <button class="btn btn-primary btn-lg" id="btnOpenPdfHero">PDF Dosyası Seç veya Buraya Bırak</button>
+              </div>
+              <div class="pdf-page-stage hidden" id="pdfPageStage">
+                <img id="pdfPageImg" alt="PDF sayfası" draggable="false" />
+                <div class="pdf-spans-layer" id="pdfSpansLayer"></div>
+                <div class="pdf-overlays-layer" id="pdfOverlaysLayer"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode B: LaTeX .tex Live Source Studio -->
+        <div class="tex-studio-shell hidden" id="texSourceMode">
+          <div class="tex-toolbar">
+            <select id="texTemplateSelect">
+              <option value="report">Şablon: Akademik Rapor / Ödev</option>
+              <option value="math">Şablon: Matematik Formül Sayfası</option>
+              <option value="empty">Boş LaTeX Belgesi</option>
+            </select>
+            <input type="file" id="bibFileInput" accept=".bib" multiple hidden />
+            <button class="btn btn-secondary btn-sm" id="btnUploadBib">📚 .bib Ekle</button>
+            <div class="side-file-chip hidden" id="bibChip">
+              <span id="bibChipName"></span>
+              <button type="button" id="btnClearBib" title="Kaynakçaları temizle">×</button>
+            </div>
+            <div class="snippet-row">
+              <button class="chip" data-tex-snip="\section{Başlık}">\section</button>
+              <button class="chip" data-tex-snip="\frac{a}{b}">Kesir</button>
+              <button class="chip" data-tex-snip="\sqrt{x^2 + y^2}">Karekök</button>
+              <button class="chip" data-tex-snip="\int_{0}^{\infty} e^{-x^2} \, dx = \frac{\sqrt{\pi}}{2}">İntegral</button>
+              <button class="chip" data-tex-snip="\sum_{i=1}^{n} i = \frac{n(n+1)}{2}">Toplam</button>
+              <button class="chip" data-tex-snip="\begin{pmatrix} a & b \\ c & d \end{pmatrix}">Matris</button>
+              <button class="chip" data-tex-snip="\begin{tabular}{|l|l|}\hline Başlık 1 & Başlık 2 \\ \hline Veri A & Veri B \\ \hline \end{tabular}">Tablo</button>
+            </div>
+            <button class="btn btn-ghost btn-sm hidden" id="btnOpenCompiledInEditor">Görsel Editörde Aç</button>
+          </div>
+          <div class="tex-split">
+            <textarea id="texSourceInput" spellcheck="false" placeholder="LaTeX kaynak kodunuzu buraya yazın…"></textarea>
+            <div class="tex-preview-wrap">
+              <iframe id="texPreviewFrame" title="LaTeX Önizleme"></iframe>
+            </div>
+          </div>
+          <div id="texErrorPanel" class="tex-errors hidden"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Before / After Comparison Modal -->
+  <div class="modal-backdrop hidden" id="compareModal">
+    <div class="modal modal-wide">
+      <div class="modal-head">
+        <div>
+          <h3 id="compareTitle">Öncesi / Sonrası Karşılaştırma</h3>
+          <div class="compare-stats" id="compareStats"></div>
+        </div>
+        <button class="btn btn-ghost" id="btnCloseCompare">✕</button>
+      </div>
+      <div class="modal-body" id="compareBody"></div>
+    </div>
+  </div>
+
+  <!-- LaTeX Equation Insert / Edit Modal -->
+  <div class="modal-backdrop hidden" id="latexModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>LaTeX Denklem Düzenleyici (Computer Modern)</h3>
+        <button class="btn btn-ghost" id="btnCloseLatexModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="snippet-row mb-2">
+          <button class="chip" data-eq-snip="\frac{a}{b}">a/b</button>
+          <button class="chip" data-eq-snip="\sqrt{x}">√x</button>
+          <button class="chip" data-eq-snip="\int_{a}^{b} f(x)\,dx">∫</button>
+          <button class="chip" data-eq-snip="\sum_{i=1}^{n} x_i">∑</button>
+          <button class="chip" data-eq-snip="\lim_{x \to 0} \frac{\sin x}{x}">lim</button>
+          <button class="chip" data-eq-snip="\begin{pmatrix} 1 & 0 \\ 0 & 1 \end{pmatrix}">Matris</button>
+          <button class="chip" data-eq-snip="\alpha + \beta = \gamma">α β γ</button>
+          <button class="chip" data-eq-snip="\frac{\partial f}{\partial x}">∂f/∂x</button>
+        </div>
+        <label class="field">
+          <span>LaTeX İfadesi</span>
+          <textarea id="latexFormulaInput" rows="3" placeholder="\int_{0}^{\infty} e^{-x^2} \, dx = \frac{\sqrt{\pi}}{2}"></textarea>
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>Boyut (pt)</span>
+            <input type="number" id="latexFormulaSize" value="18" min="8" max="60" />
+          </label>
+          <label class="field">
+            <span>Renk</span>
+            <input type="color" id="latexFormulaColor" value="#000000" />
+          </label>
+          <label class="field">
+            <span>Arka Plan Maske Rengi</span>
+            <input type="color" id="latexFormulaBg" value="#ffffff" />
+          </label>
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="latexFormulaMask" checked />
+          <span>Eski denklemi kapatmak için arka plan maskesi kullan</span>
+        </label>
+        <div class="latex-preview-box" id="latexPreviewBox">Canlı önizleme burada görünecek…</div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-secondary" id="btnCancelLatex">Vazgeç</button>
+        <button class="btn btn-primary" id="btnApplyLatex">PDF'e Yerleştir</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Watch Folder Modal -->
+  <div class="modal-backdrop hidden" id="watchModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>İzlenen Klasör (Otomatik İşleme)</h3>
+        <button class="btn btn-ghost" id="btnCloseWatchModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="field-hint" style="margin-top:0">Bu klasöre bıraktığınız uygun dosyalar otomatik olarak seçili ayarlarla işlenir ve <code>Islenenler</code> klasörüne taşınır.</p>
+        <div class="watch-summary">
+          <div><strong>Durum:</strong> <span id="watchStateLabel">Kapalı</span></div>
+          <div><strong>Klasör:</strong> <span class="watch-path" id="watchFolderPath">—</span></div>
+          <div><strong>Aktif ayar:</strong> <span id="watchPresetSummary">—</span></div>
+        </div>
+      </div>
+      <div class="modal-foot" style="justify-content:space-between;flex-wrap:wrap">
+        <button class="btn btn-secondary" id="btnWatchOpenFolder">Klasörü Aç</button>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-danger" id="btnWatchDisable">Durdur</button>
+          <button class="btn btn-primary" id="btnWatchEnable">Mevcut sekme ayarlarıyla etkinleştir</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Signature Drawing Modal -->
+  <div class="modal-backdrop hidden" id="signatureModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>İmza Çiz</h3>
+        <button class="btn btn-ghost" id="btnCloseSigModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-row" style="align-items:center">
+          <label class="field">
+            <span>Kalem Rengi</span>
+            <input type="color" id="sigColor" value="#111827" />
+          </label>
+          <label class="field">
+            <span>Kalınlık: <strong id="sigWidthVal">3</strong> px</span>
+            <input type="range" id="sigWidth" min="1" max="10" value="3" />
+          </label>
+        </div>
+        <div class="sig-canvas-wrap">
+          <canvas id="sigCanvas" width="600" height="220"></canvas>
+        </div>
+      </div>
+      <div class="modal-foot" style="justify-content:space-between">
+        <button class="btn btn-secondary" id="btnSigClear">Temizle</button>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-secondary" id="btnSigCancel">Vazgeç</button>
+          <button class="btn btn-primary" id="btnSigApply">Ekle</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notifications -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

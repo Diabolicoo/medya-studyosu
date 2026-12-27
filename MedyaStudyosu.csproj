@@ -10,8 +10,19 @@
     <AssemblyName>MedyaStudyosu</AssemblyName>
     <RootNamespace>MedyaStudyosu</RootNamespace>
     <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
-    <DefaultItemExcludes>$(DefaultItemExcludes);temp_uploads\**;Ciktilar\**;data\**;Izlenen\**;publish\**;.venv\**;tessdata\**;tools\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);temp_uploads\**;Ciktilar\**;data\**;Izlenen\**;publish\**;.venv\**;tessdata\**;tools\**;MedyaStudyosu.Tests\**;test_media\**;test_results\**</DefaultItemExcludes>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="MedyaStudyosu.Tests\**;test_media\**;test_results\**" />
+    <Content Remove="MedyaStudyosu.Tests\**;test_media\**;test_results\**" />
+    <None Remove="MedyaStudyosu.Tests\**;test_media\**;test_results\**" />
+    <EmbeddedResource Remove="MedyaStudyosu.Tests\**;test_media\**;test_results\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MedyaStudyosu.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <Using Remove="System.Windows.Forms" />
@@ -27,7 +38,7 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
-    <Content Include="engine\**\*">
+    <Content Include="engine\**\*" Exclude="engine\tests\**;engine\**\__pycache__\**">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>

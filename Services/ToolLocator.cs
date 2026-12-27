@@ -25,15 +25,21 @@ public sealed class ToolLocator
         !string.IsNullOrEmpty(PythonExePath) && File.Exists(PythonExePath) &&
         !string.IsNullOrEmpty(DocEngineScriptPath) && File.Exists(DocEngineScriptPath);
 
-    public ToolLocator()
+    public ToolLocator(string? customWorkRoot = null, string? customProjectRoot = null)
     {
-        ProjectRoot = ResolveProjectRoot();
+        ProjectRoot = !string.IsNullOrWhiteSpace(customProjectRoot)
+            ? Path.GetFullPath(customProjectRoot)
+            : ResolveProjectRoot();
+        var workRoot = !string.IsNullOrWhiteSpace(customWorkRoot)
+            ? Path.GetFullPath(customWorkRoot)
+            : ProjectRoot;
+
         WwwRootPath = ResolveSubPath(ProjectRoot, "wwwroot");
-        OutputsDir = Path.Combine(ProjectRoot, "Ciktilar");
-        DataDir = Path.Combine(ProjectRoot, "data");
-        WatchDir = Path.Combine(ProjectRoot, "Izlenen");
+        OutputsDir = Path.Combine(workRoot, "Ciktilar");
+        DataDir = Path.Combine(workRoot, "data");
+        WatchDir = Path.Combine(workRoot, "Izlenen");
         WatchProcessedDir = Path.Combine(WatchDir, "Islenenler");
-        TempUploadsDir = Path.Combine(ProjectRoot, "temp_uploads");
+        TempUploadsDir = Path.Combine(workRoot, "temp_uploads");
         PdfSessionsDir = Path.Combine(TempUploadsDir, "pdf_sessions");
         TempEngineDir = Path.Combine(TempUploadsDir, "engine_ipc");
 
@@ -45,8 +51,8 @@ public sealed class ToolLocator
         Directory.CreateDirectory(PdfSessionsDir);
         Directory.CreateDirectory(TempEngineDir);
 
-        FfmpegPath = FindExecutable("ffmpeg.exe");
-        FfprobePath = FindExecutable("ffprobe.exe");
+        FfmpegPath = ResolveBinary("ffmpeg.exe", ProjectRoot, "MEDYA_FFMPEG_PATH", "FFMPEG_PATH");
+        FfprobePath = ResolveBinary("ffprobe.exe", ProjectRoot, "MEDYA_FFPROBE_PATH", "FFPROBE_PATH");
         DocEngineScriptPath = ResolveDocEngineScript();
         PythonExePath = FindPythonExecutable(ProjectRoot);
     }
@@ -134,12 +140,49 @@ public sealed class ToolLocator
         return null;
     }
 
-    private static string? FindExecutable(string exeName)
+    internal static string? ResolveBinary(string exeName, string projectRoot, string? envPrimary = null, string? envSecondary = null)
     {
+        // 1. Environment variable override (accepts full file path or containing directory)
+        foreach (var envName in new[] { envPrimary, envSecondary })
+        {
+            if (string.IsNullOrWhiteSpace(envName)) continue;
+            var raw = Environment.GetEnvironmentVariable(envName);
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            var trimmed = raw.Trim().Trim('"');
+            try
+            {
+                if (File.Exists(trimmed))
+                    return Path.GetFullPath(trimmed);
+                var inDir = Path.Combine(trimmed, exeName);
+                if (File.Exists(inDir))
+                    return Path.GetFullPath(inDir);
+            }
+            catch { }
+        }
+
+        // 2. Project-local directory
+        var localCandidates = new[]
+        {
+            Path.Combine(projectRoot, "tools", exeName),
+            Path.Combine(AppContext.BaseDirectory, "tools", exeName),
+            Path.Combine(projectRoot, exeName),
+        };
+        foreach (var c in localCandidates)
+        {
+            try
+            {
+                if (File.Exists(c))
+                    return Path.GetFullPath(c);
+            }
+            catch { }
+        }
+
+        // 3. PATH
         var onPath = FindOnPath(exeName);
         if (!string.IsNullOrEmpty(onPath))
             return onPath;
 
+        // 4. WinGet Packages fallback (Windows)
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var wingetPkgs = Path.Combine(localAppData, "Microsoft", "WinGet", "Packages");
         if (Directory.Exists(wingetPkgs))

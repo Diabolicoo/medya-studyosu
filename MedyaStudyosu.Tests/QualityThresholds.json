@@ -1,0 +1,28 @@
+{
+  "profiles": {
+    "video_crf26": {
+      "minSsim": 0.88,
+      "minPsnrDb": 30.0
+    },
+    "video_target_mb": {
+      "minSsim": 0.85,
+      "minPsnrDb": 28.0
+    },
+    "video_codec_convert": {
+      "minSsim": 0.85,
+      "minPsnrDb": 28.0
+    },
+    "image_lossless": {
+      "minSsim": 0.99,
+      "minPsnrDb": 45.0
+    },
+    "image_lossy_q80": {
+      "minSsim": 0.88,
+      "minPsnrDb": 30.0
+    },
+    "image_target_kb": {
+      "minSsim": 0.85,
+      "minPsnrDb": 28.0
+    }
+  }
+}

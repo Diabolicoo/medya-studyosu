@@ -147,6 +147,9 @@ public sealed class MediaJobService
     private readonly SemaphoreSlim _concurrency = new(3, 3);
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
+    public TimeSpan FfmpegTimeout { get; set; } = TimeSpan.FromMinutes(30);
+    public TimeSpan FfprobeTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
     private static readonly Dictionary<string, (int A, int B)> AspectRatios = new(StringComparer.OrdinalIgnoreCase)
     {
         ["1:1"] = (1, 1),
@@ -434,6 +437,7 @@ public sealed class MediaJobService
         if (!_tools.FfprobeAvailable || !File.Exists(filePath))
             return null;
 
+        Process? proc = null;
         try
         {
             var psi = new ProcessStartInfo
@@ -441,6 +445,8 @@ public sealed class MediaJobService
                 FileName = _tools.FfprobePath!,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
@@ -452,71 +458,120 @@ public sealed class MediaJobService
             psi.ArgumentList.Add("-show_streams");
             psi.ArgumentList.Add(filePath);
 
-            using var proc = Process.Start(psi);
+            proc = Process.Start(psi);
             if (proc == null) return null;
 
+            using var timeoutCts = new CancellationTokenSource(FfprobeTimeout);
             var stdoutTask = proc.StandardOutput.ReadToEndAsync();
             var stderrTask = proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
+            await proc.WaitForExitAsync(timeoutCts.Token);
             var json = await stdoutTask;
             _ = await stderrTask;
 
             if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(json))
                 return null;
 
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-            var info = new MediaProbeInfo();
-
-            if (root.TryGetProperty("format", out var fmt))
-            {
-                if (fmt.TryGetProperty("duration", out var durEl) &&
-                    double.TryParse(durEl.GetString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var dur))
-                    info.DurationSec = Math.Round(dur, 2);
-
-                if (fmt.TryGetProperty("bit_rate", out var brEl) &&
-                    long.TryParse(brEl.GetString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var br))
-                    info.Bitrate = br;
-            }
-
-            if (root.TryGetProperty("streams", out var streams) && streams.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var st in streams.EnumerateArray())
-                {
-                    var codecType = st.TryGetProperty("codec_type", out var ctEl) ? ctEl.GetString() : "";
-                    var codecName = st.TryGetProperty("codec_name", out var cnEl) ? cnEl.GetString() : null;
-                    if (string.Equals(codecType, "video", StringComparison.OrdinalIgnoreCase))
-                    {
-                        info.HasVideo = true;
-                        info.VideoCodec ??= codecName;
-                        if (st.TryGetProperty("width", out var wEl)) info.Width = wEl.GetInt32();
-                        if (st.TryGetProperty("height", out var hEl)) info.Height = hEl.GetInt32();
-                        if (st.TryGetProperty("r_frame_rate", out var fpsEl))
-                        {
-                            var fpsStr = fpsEl.GetString() ?? "";
-                            var parts = fpsStr.Split('/');
-                            if (parts.Length == 2 &&
-                                double.TryParse(parts[0], NumberStyles.Any, CultureInfo.InvariantCulture, out var num) &&
-                                double.TryParse(parts[1], NumberStyles.Any, CultureInfo.InvariantCulture, out var den) &&
-                                den > 0)
-                            {
-                                info.Fps = Math.Round(num / den, 2);
-                            }
-                        }
-                    }
-                    else if (string.Equals(codecType, "audio", StringComparison.OrdinalIgnoreCase))
-                    {
-                        info.HasAudio = true;
-                        info.AudioCodec ??= codecName;
-                    }
-                }
-            }
-
-            return info;
+            return ParseFfprobeJson(json);
         }
         catch
         {
+            try
+            {
+                if (proc is { HasExited: false })
+                    proc.Kill(entireProcessTree: true);
+            }
+            catch { }
             return null;
+        }
+        finally
+        {
+            proc?.Dispose();
+        }
+    }
+
+    internal static MediaProbeInfo? ParseFfprobeJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        var info = new MediaProbeInfo();
+
+        if (root.TryGetProperty("format", out var fmt))
+        {
+            if (fmt.TryGetProperty("duration", out var durEl) &&
+                double.TryParse(durEl.GetString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var dur))
+                info.DurationSec = Math.Round(dur, 2);
+
+            if (fmt.TryGetProperty("bit_rate", out var brEl) &&
+                long.TryParse(brEl.GetString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var br))
+                info.Bitrate = br;
+        }
+
+        if (root.TryGetProperty("streams", out var streams) && streams.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var st in streams.EnumerateArray())
+            {
+                var codecType = st.TryGetProperty("codec_type", out var ctEl) ? ctEl.GetString() : "";
+                var codecName = st.TryGetProperty("codec_name", out var cnEl) ? cnEl.GetString() : null;
+                if (string.Equals(codecType, "video", StringComparison.OrdinalIgnoreCase))
+                {
+                    info.HasVideo = true;
+                    info.VideoCodec ??= codecName;
+                    if (st.TryGetProperty("width", out var wEl)) info.Width = wEl.GetInt32();
+                    if (st.TryGetProperty("height", out var hEl)) info.Height = hEl.GetInt32();
+                    if (st.TryGetProperty("r_frame_rate", out var fpsEl))
+                    {
+                        var fpsStr = fpsEl.GetString() ?? "";
+                        var parts = fpsStr.Split('/');
+                        if (parts.Length == 2 &&
+                            double.TryParse(parts[0], NumberStyles.Any, CultureInfo.InvariantCulture, out var num) &&
+                            double.TryParse(parts[1], NumberStyles.Any, CultureInfo.InvariantCulture, out var den) &&
+                            den > 0)
+                        {
+                            info.Fps = Math.Round(num / den, 2);
+                        }
+                    }
+                }
+                else if (string.Equals(codecType, "audio", StringComparison.OrdinalIgnoreCase))
+                {
+                    info.HasAudio = true;
+                    info.AudioCodec ??= codecName;
+                }
+            }
+        }
+
+        return info;
+    }
+
+    internal static void ValidateInputAndOutputPaths(string inputPath, string outputPath)
+    {
+        if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath))
+            throw new FileNotFoundException("Girdi dosyası bulunamadı.", inputPath);
+
+        if (new FileInfo(inputPath).Length <= 0)
+            throw new InvalidOperationException("Girdi dosyası boş (0 bayt).");
+
+        if (string.IsNullOrWhiteSpace(outputPath))
+            throw new ArgumentException("Çıktı yolu boş olamaz.", nameof(outputPath));
+
+        var normIn = Path.GetFullPath(inputPath);
+        var normOut = Path.GetFullPath(outputPath);
+        if (string.Equals(normIn, normOut, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Çıktı yolu girdi dosyasıyla aynı olamaz.");
+
+        var parentDir = Path.GetDirectoryName(normOut);
+        if (string.IsNullOrWhiteSpace(parentDir))
+            throw new InvalidOperationException($"Geçersiz çıktı klasörü: {normOut}");
+
+        try
+        {
+            Directory.CreateDirectory(parentDir);
+            var probeFile = Path.Combine(parentDir, $".write_probe_{Guid.NewGuid():N}");
+            using (File.Create(probeFile, 1, FileOptions.DeleteOnClose)) { }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            throw new InvalidOperationException($"Çıktı klasörüne yazılamıyor: {parentDir}", ex);
         }
     }
 
@@ -782,6 +837,12 @@ public sealed class MediaJobService
             var cat = (req.Category ?? file.Category).ToLowerInvariant();
             var op = (req.Operation ?? "").ToLowerInvariant();
 
+            if (string.Equals(file.Category, "other", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(ClassifyExtension(file.Extension), "other", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException($"Desteklenmeyen dosya uzantısı: {file.Extension}");
+            }
+
             if (cat == "image" && string.IsNullOrEmpty(op))
             {
                 await RunImageJobAsync(job, file, req);
@@ -843,6 +904,7 @@ public sealed class MediaJobService
             outPath = _tools.GetUniqueOutputPath(stem, fmt, addSuffix: !job.ExactStem);
         }
         job.PendingOutputPath = outPath;
+        ValidateInputAndOutputPaths(file.StoredPath, outPath);
 
         if (fmt == "jxl")
         {
@@ -890,7 +952,19 @@ public sealed class MediaJobService
         if (!_tools.FfmpegAvailable)
             throw new InvalidOperationException("FFmpeg bulunamadı.");
 
-        var args = new List<string> { "-y", "-i", file.StoredPath };
+        var args = BuildImageFfmpegArgs(file.StoredPath, req, outPath, fmt);
+
+        if (!string.IsNullOrWhiteSpace(req.WatermarkText) || !string.IsNullOrWhiteSpace(req.WatermarkFileId))
+        {
+            job.EngineNote = "Filigran bu formatta uygulanmadı";
+        }
+
+        await RunFfmpegWithProgressAsync(job, args, outPath, totalDurationSec: 0);
+    }
+
+    internal static List<string> BuildImageFfmpegArgs(string inputPath, JobStartRequest req, string outPath, string fmt)
+    {
+        var args = new List<string> { "-y", "-i", inputPath };
         var vfParts = new List<string>();
         if (req.Rotate == 90) vfParts.Add("transpose=1");
         else if (req.Rotate == 180) vfParts.Add("transpose=2,transpose=2");
@@ -920,13 +994,13 @@ public sealed class MediaJobService
             args.Add(string.Join(",", vfParts));
         }
 
-        if (fmt == "jxl")
+        if (string.Equals(fmt, "jxl", StringComparison.OrdinalIgnoreCase))
         {
             var dist = Math.Round((100 - Math.Clamp(req.Quality, 1, 100)) * 0.08, 2)
                 .ToString("0.##", CultureInfo.InvariantCulture);
             args.AddRange(new[] { "-c:v", "libjxl", "-distance", dist, "-effort", "5" });
         }
-        else if (fmt == "avif")
+        else if (string.Equals(fmt, "avif", StringComparison.OrdinalIgnoreCase))
         {
             var crf = Math.Clamp((int)Math.Round((100 - req.Quality) * 0.63), 1, 63);
             args.AddRange(new[] { "-c:v", "libaom-av1", "-still-picture", "1", "-crf", crf.ToString(CultureInfo.InvariantCulture), "-b:v", "0" });
@@ -934,13 +1008,7 @@ public sealed class MediaJobService
 
         if (req.StripMetadata) args.AddRange(new[] { "-map_metadata", "-1" });
         args.Add(outPath);
-
-        if (!string.IsNullOrWhiteSpace(req.WatermarkText) || !string.IsNullOrWhiteSpace(req.WatermarkFileId))
-        {
-            job.EngineNote = "Filigran bu formatta uygulanmadı";
-        }
-
-        await RunFfmpegWithProgressAsync(job, args, outPath, totalDurationSec: 0);
+        return args;
     }
 
     // -----------------------------------------------------------------------
@@ -969,6 +1037,7 @@ public sealed class MediaJobService
         var stem = job.OutputStem ?? Path.GetFileNameWithoutExtension(file.OriginalName);
         var outPath = _tools.GetUniqueOutputPath(stem, outExt, addSuffix: !job.ExactStem);
         job.PendingOutputPath = outPath;
+        ValidateInputAndOutputPaths(file.StoredPath, outPath);
 
         if (fmt is "thumb_jpg" or "sheet_jpg" or "frames_zip" or "srt")
         {
@@ -1114,11 +1183,15 @@ public sealed class MediaJobService
                         pre, post, hasImgWm ? wmImgInfo!.StoredPath : null, wmOpStr, preset, crf, targetVideoKbps, hwEnc);
                     var vendor = hwEnc.Contains("nvenc") ? "NVENC" : hwEnc.Contains("qsv") ? "QSV" : "AMF";
                     job.EngineNote = targetVideoKbps.HasValue
-                        ? $"Hedef {req.TargetSizeMb:0.##} MB · {targetVideoKbps} kbps · GPU: {vendor}"
+                        ? $"Hedef {req.TargetSizeMb!.Value.ToString("0.##", CultureInfo.InvariantCulture)} MB · {targetVideoKbps} kbps · GPU: {vendor}"
                         : $"GPU: {vendor}";
                     return;
                 }
                 catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (TimeoutException)
                 {
                     throw;
                 }
@@ -1129,7 +1202,7 @@ public sealed class MediaJobService
                     await RunVideoEncodePassAsync(job, file, req, outPath, outExt, fmt, start, end, speed, expectedDur,
                         pre, post, hasImgWm ? wmImgInfo!.StoredPath : null, wmOpStr, preset, crf, targetVideoKbps, null);
                     job.EngineNote = targetVideoKbps.HasValue
-                        ? $"Hedef {req.TargetSizeMb:0.##} MB · {targetVideoKbps} kbps · GPU başarısız, CPU kullanıldı"
+                        ? $"Hedef {req.TargetSizeMb!.Value.ToString("0.##", CultureInfo.InvariantCulture)} MB · {targetVideoKbps} kbps · GPU başarısız, CPU kullanıldı"
                         : "GPU kodlama başarısız oldu, CPU ile kodlandı";
                     return;
                 }
@@ -1139,7 +1212,7 @@ public sealed class MediaJobService
                 pre, post, hasImgWm ? wmImgInfo!.StoredPath : null, wmOpStr, preset, crf, targetVideoKbps, null);
             if (targetVideoKbps.HasValue)
             {
-                job.EngineNote = $"Hedef {req.TargetSizeMb:0.##} MB · {targetVideoKbps} kbps";
+                job.EngineNote = $"Hedef {req.TargetSizeMb!.Value.ToString("0.##", CultureInfo.InvariantCulture)} MB · {targetVideoKbps} kbps";
             }
         }
         finally
@@ -1160,6 +1233,40 @@ public sealed class MediaJobService
         double? end,
         double speed,
         double expectedDur,
+        List<string> pre,
+        List<string> post,
+        string? wmImgPath,
+        string wmOpStr,
+        string preset,
+        int crf,
+        int? targetVideoKbps,
+        string? hwEnc)
+    {
+        var (firstPass, secondPass) = BuildVideoEncodePassArgs(
+            job.JobId, file, req, outPath, outExt, fmt, start, end, speed,
+            pre, post, wmImgPath, wmOpStr, preset, crf, targetVideoKbps, hwEnc);
+
+        if (secondPass != null)
+        {
+            await RunFfmpegWithProgressAsync(job, firstPass, null, expectedDur, progressBase: 0, progressSpan: 50, finalize: false);
+            await RunFfmpegWithProgressAsync(job, secondPass, outPath, expectedDur, progressBase: 50, progressSpan: 50, finalize: true);
+        }
+        else
+        {
+            await RunFfmpegWithProgressAsync(job, firstPass, outPath, expectedDur);
+        }
+    }
+
+    internal static (List<string> FirstPass, List<string>? SecondPass) BuildVideoEncodePassArgs(
+        string jobId,
+        UploadedFileInfo file,
+        JobStartRequest req,
+        string outPath,
+        string outExt,
+        string fmt,
+        double? start,
+        double? end,
+        double speed,
         List<string> pre,
         List<string> post,
         string? wmImgPath,
@@ -1224,85 +1331,84 @@ public sealed class MediaJobService
                 args.Add("-af");
                 args.Add(string.Join(",", atempo));
             }
-            if (fmt == "webm") args.AddRange(new[] { "-c:a", "libopus", "-b:a", "128k" });
-            else if (fmt == "avi") args.AddRange(new[] { "-c:a", "libmp3lame", "-b:a", "128k" });
+            if (string.Equals(fmt, "webm", StringComparison.OrdinalIgnoreCase)) args.AddRange(new[] { "-c:a", "libopus", "-b:a", "128k" });
+            else if (string.Equals(fmt, "avi", StringComparison.OrdinalIgnoreCase)) args.AddRange(new[] { "-c:a", "libmp3lame", "-b:a", "128k" });
             else args.AddRange(new[] { "-c:a", "aac", "-b:a", "128k" });
         }
+
+        var fmtNorm = fmt.ToLowerInvariant();
+        var extNorm = outExt.ToLowerInvariant();
 
         // GPU 1-pass
         if (hwEnc != null)
         {
             var args = BuildBaseArgs();
-            AppendGpuEncoderArgs(args, hwEnc, crf, targetVideoKbps, fmt == "mp4_h265");
-            if (outExt is "mp4" or "mov") args.AddRange(new[] { "-movflags", "+faststart" });
+            AppendGpuEncoderArgs(args, hwEnc, crf, targetVideoKbps, fmtNorm == "mp4_h265");
+            if (extNorm is "mp4" or "mov") args.AddRange(new[] { "-movflags", "+faststart" });
             AppendAudioArgs(args);
             args.Add(outPath);
-            await RunFfmpegWithProgressAsync(job, args, outPath, expectedDur);
-            return;
+            return (args, null);
         }
 
         // CPU 2-pass for target size
         if (targetVideoKbps.HasValue)
         {
             int v = targetVideoKbps.Value;
-            var passLog = $"ffpass_{job.JobId}";
+            var passLog = $"ffpass_{jobId}";
             var pass1 = BuildBaseArgs();
             var pass2 = BuildBaseArgs();
 
-            if (fmt == "mp4_h265")
+            if (fmtNorm == "mp4_h265")
             {
                 var stats = $"{passLog}.log";
                 pass1.AddRange(new[] { "-c:v", "libx265", "-preset", preset, "-b:v", $"{v}k", "-x265-params", $"pass=1:stats={stats}", "-pix_fmt", "yuv420p", "-an", "-f", "null", "NUL" });
                 pass2.AddRange(new[] { "-c:v", "libx265", "-preset", preset, "-b:v", $"{v}k", "-x265-params", $"pass=2:stats={stats}", "-pix_fmt", "yuv420p", "-tag:v", "hvc1", "-movflags", "+faststart" });
             }
-            else if (fmt == "webm")
+            else if (fmtNorm == "webm")
             {
                 pass1.AddRange(new[] { "-c:v", "libvpx-vp9", "-b:v", $"{v}k", "-pass", "1", "-passlogfile", passLog, "-deadline", "good", "-cpu-used", "2", "-pix_fmt", "yuv420p", "-an", "-f", "null", "NUL" });
                 pass2.AddRange(new[] { "-c:v", "libvpx-vp9", "-b:v", $"{v}k", "-pass", "2", "-passlogfile", passLog, "-deadline", "good", "-cpu-used", "2", "-pix_fmt", "yuv420p" });
             }
-            else if (fmt == "avi")
+            else if (fmtNorm == "avi")
             {
                 pass1.AddRange(new[] { "-c:v", "mpeg4", "-b:v", $"{v}k", "-pass", "1", "-passlogfile", passLog, "-pix_fmt", "yuv420p", "-an", "-f", "null", "NUL" });
-                pass2.AddRange(new[] { "-c:v", "mpeg4", "-b:v", $"{v}k", "-pass", "2", "-passlogfile", passLog, "-pix_fmt", "yuv420p" });
+                pass2.AddRange(new[] { "-c:v", "mpeg4", "-b:v", $"{v}k", "-pass", "2", "-passlogfile", passLog, "-pix_fmt", "yuv420p", "-avoid_negative_ts", "disabled" });
             }
             else
             {
                 pass1.AddRange(new[] { "-c:v", "libx264", "-preset", preset, "-b:v", $"{v}k", "-pass", "1", "-passlogfile", passLog, "-pix_fmt", "yuv420p", "-an", "-f", "null", "NUL" });
                 pass2.AddRange(new[] { "-c:v", "libx264", "-preset", preset, "-b:v", $"{v}k", "-pass", "2", "-passlogfile", passLog, "-pix_fmt", "yuv420p" });
-                if (outExt is "mp4" or "mov") pass2.AddRange(new[] { "-movflags", "+faststart" });
+                if (extNorm is "mp4" or "mov") pass2.AddRange(new[] { "-movflags", "+faststart" });
             }
 
             AppendAudioArgs(pass2);
             pass2.Add(outPath);
-
-            await RunFfmpegWithProgressAsync(job, pass1, null, expectedDur, progressBase: 0, progressSpan: 50, finalize: false);
-            await RunFfmpegWithProgressAsync(job, pass2, outPath, expectedDur, progressBase: 50, progressSpan: 50, finalize: true);
-            return;
+            return (pass1, pass2);
         }
 
         // Standard CPU 1-pass CRF
         var single = BuildBaseArgs();
-        if (fmt == "mp4_h265")
+        if (fmtNorm == "mp4_h265")
         {
             single.AddRange(new[] { "-c:v", "libx265", "-preset", preset, "-crf", crf.ToString(CultureInfo.InvariantCulture), "-pix_fmt", "yuv420p", "-tag:v", "hvc1", "-movflags", "+faststart" });
         }
-        else if (fmt == "webm")
+        else if (fmtNorm == "webm")
         {
             single.AddRange(new[] { "-c:v", "libvpx-vp9", "-crf", Math.Clamp(crf + 4, 18, 46).ToString(CultureInfo.InvariantCulture), "-b:v", "0", "-deadline", "good", "-cpu-used", "2", "-pix_fmt", "yuv420p" });
         }
-        else if (fmt == "avi")
+        else if (fmtNorm == "avi")
         {
             var qscale = Math.Clamp((int)Math.Round((crf - 12) * 0.5), 2, 18);
-            single.AddRange(new[] { "-c:v", "mpeg4", "-q:v", qscale.ToString(CultureInfo.InvariantCulture), "-pix_fmt", "yuv420p" });
+            single.AddRange(new[] { "-c:v", "mpeg4", "-q:v", qscale.ToString(CultureInfo.InvariantCulture), "-pix_fmt", "yuv420p", "-avoid_negative_ts", "disabled" });
         }
         else
         {
             single.AddRange(new[] { "-c:v", "libx264", "-preset", preset, "-crf", crf.ToString(CultureInfo.InvariantCulture), "-pix_fmt", "yuv420p" });
-            if (outExt is "mp4" or "mov") single.AddRange(new[] { "-movflags", "+faststart" });
+            if (extNorm is "mp4" or "mov") single.AddRange(new[] { "-movflags", "+faststart" });
         }
         AppendAudioArgs(single);
         single.Add(outPath);
-        await RunFfmpegWithProgressAsync(job, single, outPath, expectedDur);
+        return (single, null);
     }
 
     private async Task RunVideoSpecialOutputAsync(MediaJob job, UploadedFileInfo file, JobStartRequest req, string outPath, string fmt)
@@ -1520,13 +1626,29 @@ public sealed class MediaJobService
         var stem = job.OutputStem ?? Path.GetFileNameWithoutExtension(file.OriginalName);
         var outPath = _tools.GetUniqueOutputPath(stem, outExt, addSuffix: !job.ExactStem);
         job.PendingOutputPath = outPath;
+        ValidateInputAndOutputPaths(file.StoredPath, outPath);
 
+        var args = BuildAudioFfmpegArgs(file.StoredPath, file.Probe?.DurationSec, req, outExt, outPath, out var progressDur, out var note);
+        if (note != null) job.EngineNote = note;
+        await RunFfmpegWithProgressAsync(job, args, outPath, progressDur);
+    }
+
+    internal static List<string> BuildAudioFfmpegArgs(
+        string inputPath,
+        double? probeDurationSec,
+        JobStartRequest req,
+        string outExt,
+        string outPath,
+        out double progressDurationSec,
+        out string? engineNote)
+    {
+        engineNote = null;
         var args = new List<string> { "-y" };
         double? start = req.StartTime is >= 0 ? req.StartTime : null;
         double? end = req.EndTime is > 0 ? req.EndTime : null;
-        AppendTrimInputArgs(args, file.StoredPath, start, end);
+        AppendTrimInputArgs(args, inputPath, start, end);
 
-        double expectedDur = file.Probe?.DurationSec ?? 0;
+        double expectedDur = probeDurationSec ?? 0;
         if (start != null || end != null)
         {
             var s = start ?? 0;
@@ -1543,7 +1665,7 @@ public sealed class MediaJobService
         {
             if (expectedDur > 1800)
             {
-                job.EngineNote = "Sessizlik kırpma 30 dk üzeri dosyalarda atlandı";
+                engineNote = "Sessizlik kırpma 30 dk üzeri dosyalarda atlandı";
             }
             else
             {
@@ -1590,8 +1712,8 @@ public sealed class MediaJobService
         AppendAudioCodecArgs(args, outExt, req.AudioBitrate);
         args.Add(outPath);
 
-        double progressDur = expectedDur > 0 ? expectedDur / speed : 0;
-        await RunFfmpegWithProgressAsync(job, args, outPath, progressDur);
+        progressDurationSec = expectedDur > 0 ? expectedDur / speed : 0;
+        return args;
     }
 
     private async Task RunAudioConcatAsync(MediaJob job, List<UploadedFileInfo> files, JobStartRequest req)
@@ -1669,6 +1791,7 @@ public sealed class MediaJobService
 
         var outPath = _tools.GetUniqueOutputPath(stem, outExt, addSuffix: !job.ExactStem);
         job.PendingOutputPath = outPath;
+        ValidateInputAndOutputPaths(file.StoredPath, outPath);
         job.Progress = 25;
 
         var res = await _docService.RunEngineAsync(new
@@ -1715,7 +1838,7 @@ public sealed class MediaJobService
         double progressSpan = 100,
         bool finalize = true)
     {
-        var fullArgs = new List<string> { "-progress", "pipe:1", "-nostats", "-hide_banner" };
+        var fullArgs = new List<string> { "-nostdin", "-progress", "pipe:1", "-nostats", "-hide_banner" };
         fullArgs.AddRange(args);
 
         var psi = new ProcessStartInfo
@@ -1723,6 +1846,8 @@ public sealed class MediaJobService
             FileName = _tools.FfmpegPath!,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
             UseShellExecute = false,
             CreateNoWindow = true,
             WorkingDirectory = _tools.TempUploadsDir,
@@ -1735,33 +1860,56 @@ public sealed class MediaJobService
 
         job.ActiveProcess = proc;
 
-        var stderrTask = proc.StandardError.ReadToEndAsync(job.Cts.Token);
+        using var timeoutCts = new CancellationTokenSource(FfmpegTimeout);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(job.Cts.Token, timeoutCts.Token);
 
-        while (await proc.StandardOutput.ReadLineAsync(job.Cts.Token) is { } line)
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+        try
         {
-            job.Cts.Token.ThrowIfCancellationRequested();
-
-            if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && totalDurationSec > 0)
+            while (await proc.StandardOutput.ReadLineAsync(linkedCts.Token) is { } line)
             {
-                var rawUs = line["out_time_us=".Length..].Trim();
-                if (long.TryParse(rawUs, NumberStyles.Integer, CultureInfo.InvariantCulture, out var us))
+                linkedCts.Token.ThrowIfCancellationRequested();
+
+                if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && totalDurationSec > 0)
                 {
-                    var currentSec = us / 1_000_000.0;
-                    var pct = Math.Clamp(currentSec / totalDurationSec * 100.0, 1.0, 99.0);
-                    job.Progress = Math.Round(progressBase + pct * progressSpan / 100.0, 1);
+                    var rawUs = line["out_time_us=".Length..].Trim();
+                    if (long.TryParse(rawUs, NumberStyles.Integer, CultureInfo.InvariantCulture, out var us))
+                    {
+                        var currentSec = us / 1_000_000.0;
+                        var pct = Math.Clamp(currentSec / totalDurationSec * 100.0, 1.0, 99.0);
+                        job.Progress = Math.Round(progressBase + pct * progressSpan / 100.0, 1);
+                    }
+                }
+                else if (line.StartsWith("speed=", StringComparison.Ordinal))
+                {
+                    job.Speed = line["speed=".Length..].Trim();
+                }
+                else if (line == "progress=end")
+                {
+                    job.Progress = Math.Round(progressBase + 99.0 * progressSpan / 100.0, 1);
                 }
             }
-            else if (line.StartsWith("speed=", StringComparison.Ordinal))
+
+            await proc.WaitForExitAsync(linkedCts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            try
             {
-                job.Speed = line["speed=".Length..].Trim();
+                if (!proc.HasExited)
+                    proc.Kill(entireProcessTree: true);
             }
-            else if (line == "progress=end")
-            {
-                job.Progress = Math.Round(progressBase + 99.0 * progressSpan / 100.0, 1);
-            }
+            catch { }
+            if (outPath != null) TryDeleteFile(outPath);
+            if (timeoutCts.IsCancellationRequested && !job.Cts.IsCancellationRequested)
+                throw new TimeoutException($"FFmpeg işlemi zaman aşımına uğradı ({Math.Max(1, (int)Math.Ceiling(FfmpegTimeout.TotalSeconds))} sn).");
+            throw;
+        }
+        finally
+        {
+            job.ActiveProcess = null;
         }
 
-        await proc.WaitForExitAsync(job.Cts.Token);
         var stderr = await stderrTask;
 
         if (proc.ExitCode != 0 || (finalize && outPath != null && !File.Exists(outPath)))
@@ -1841,7 +1989,7 @@ public sealed class MediaJobService
         try { if (File.Exists(path)) File.Delete(path); } catch { }
     }
 
-    private static void AppendTrimInputArgs(List<string> args, string inputPath, double? start, double? end)
+    internal static void AppendTrimInputArgs(List<string> args, string inputPath, double? start, double? end)
     {
         if (start is > 0)
         {
@@ -1857,7 +2005,7 @@ public sealed class MediaJobService
         }
     }
 
-    private static List<string> BuildAtempoChain(double speed)
+    internal static List<string> BuildAtempoChain(double speed)
     {
         var chain = new List<string>();
         double s = Math.Clamp(speed, 0.25, 4.0);
@@ -1877,7 +2025,7 @@ public sealed class MediaJobService
         return chain;
     }
 
-    private static void AppendGpuEncoderArgs(List<string> args, string hwEnc, int crf, int? targetVideoKbps, bool isHevc)
+    internal static void AppendGpuEncoderArgs(List<string> args, string hwEnc, int crf, int? targetVideoKbps, bool isHevc)
     {
         if (hwEnc.Contains("nvenc", StringComparison.OrdinalIgnoreCase))
         {
@@ -1920,14 +2068,14 @@ public sealed class MediaJobService
             {
                 args.AddRange(new[] { "-rc", "cqp", "-qp_i", crf.ToString(CultureInfo.InvariantCulture), "-qp_p", crf.ToString(CultureInfo.InvariantCulture) });
             }
-            args.AddRange(new[] { "-pix_fmt", "yuv420p" });
+            args.AddRange(new[] { "-pix_fmt", "nv12" });
         }
 
         if (isHevc)
             args.AddRange(new[] { "-tag:v", "hvc1" });
     }
 
-    private static string NormalizeAudioExt(string fmt)
+    internal static string NormalizeAudioExt(string fmt)
     {
         var f = (fmt ?? "mp3").ToLowerInvariant();
         if (f == "aac") f = "m4a";
@@ -1943,7 +2091,7 @@ public sealed class MediaJobService
         };
     }
 
-    private static void AppendAudioCodecArgs(List<string> args, string outExt, string? bitrate)
+    internal static void AppendAudioCodecArgs(List<string> args, string outExt, string? bitrate)
     {
         var br = string.IsNullOrWhiteSpace(bitrate) ? "128k" : bitrate;
         switch (outExt)
@@ -1969,7 +2117,7 @@ public sealed class MediaJobService
         }
     }
 
-    private static string EscapeFfmpegFilterPath(string path) =>
+    internal static string EscapeFfmpegFilterPath(string path) =>
         path.Replace("\\", "/").Replace(":", "\\:").Replace("'", "\\'");
 
     private static (string X, string Y) GetDrawtextPosition(string? pos) => (pos ?? "br").ToLowerInvariant() switch

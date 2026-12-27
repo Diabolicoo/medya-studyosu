@@ -10,3 +10,5 @@ test_media/
 test_results/
 MedyaStudyosu.Tests/bin/
 MedyaStudyosu.Tests/obj/
+__pycache__/
+*.pyc

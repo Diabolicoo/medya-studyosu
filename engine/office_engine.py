@@ -16,6 +16,7 @@ Also runnable directly as an isolated short-lived COM helper subprocess:
 
 import argparse
 import base64
+import contextlib
 import csv
 import email
 import email.policy
@@ -30,6 +31,7 @@ import sys
 import tempfile
 import traceback
 import xml.etree.ElementTree as ET
+from defusedxml.ElementTree import fromstring as safe_xml_fromstring
 import zipfile
 from datetime import datetime, date
 from pathlib import Path
@@ -187,9 +189,9 @@ def can_handle(src_ext: str, dst_fmt: str, operation: str = "") -> bool:
         return True
     if s in IMAGE_EXTS and d in ("pdf", "pptx", "ppt", "odp", "docx", "doc", "rtf", "odt", "html", "md", "png", "jpg", "jpeg"):
         return True
-    if s in DATA_EXTS and d in ("txt", "tex", "png", "jpg", "jpeg"):
+    if s in DATA_EXTS and d in ("csv", "tsv", "json", "xml", "md", "html", "pdf", "txt", "tex", "png", "jpg", "jpeg"):
         return True
-    if s in TEXT_EXTS and d in ("tex", "csv", "tsv", "json", "xml", "png", "jpg", "jpeg"):
+    if s in TEXT_EXTS and d in ("tex", "csv", "tsv", "json", "xml", "png", "jpg", "jpeg", "txt", "md", "html", "pdf"):
         return True
     return False
 
@@ -428,49 +430,191 @@ def _render_pdf_to_images(pdf_path: str, output_path: str, img_fmt: str = "png",
 # ---------------------------------------------------------------------------
 # Isolated Headless Microsoft Office COM Runner (Subprocess)
 # ---------------------------------------------------------------------------
+@contextlib.contextmanager
+def _acquire_com_lock(timeout_ms: int = 120_000):
+    if os.name != "nt":
+        yield True
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    k32.CreateMutexW.restype = wintypes.HANDLE
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.ReleaseMutex.argtypes = [wintypes.HANDLE]
+    k32.ReleaseMutex.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+
+    h = k32.CreateMutexW(None, False, "Local\\MedyaStudyosu_OfficeComLock")
+    if not h:
+        yield False
+        return
+    acquired = False
+    try:
+        rc = k32.WaitForSingleObject(h, timeout_ms)
+        acquired = rc in (0x00000000, 0x00000080)  # WAIT_OBJECT_0 or WAIT_ABANDONED
+        yield acquired
+    finally:
+        if acquired:
+            k32.ReleaseMutex(h)
+        k32.CloseHandle(h)
+
+
+def _list_exe_pids(exe_name: str) -> set[int]:
+    if os.name != "nt":
+        return set()
+    try:
+        out = subprocess.check_output(
+            ["tasklist", "/FI", f"IMAGENAME eq {exe_name}", "/FO", "CSV", "/NH"],
+            text=True,
+            errors="ignore",
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        pids: set[int] = set()
+        for ln in out.splitlines():
+            parts = [p.strip('"') for p in ln.split('","')]
+            if len(parts) >= 2 and parts[1].isdigit():
+                pids.add(int(parts[1]))
+        return pids
+    except Exception:
+        return set()
+
+
+def _pid_from_hwnd(hwnd: int) -> int | None:
+    if os.name != "nt" or not hwnd:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        pid = wintypes.DWORD(0)
+        u32.GetWindowThreadProcessId(wintypes.HWND(int(hwnd)), ctypes.byref(pid))
+        return int(pid.value) if pid.value > 0 else None
+    except Exception:
+        return None
+
+
+def _wait_pid_exit(pid: int, timeout_sec: float = 3.0) -> bool:
+    if os.name != "nt" or not pid or pid <= 0:
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k32.WaitForSingleObject.restype = wintypes.DWORD
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+
+        h = k32.OpenProcess(0x00100000, False, int(pid))  # SYNCHRONIZE
+        if not h:
+            return True
+        try:
+            rc = k32.WaitForSingleObject(h, max(0, int(timeout_sec * 1000)))
+            return rc == 0x00000000
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        return True
+
+
+def _terminate_pid_and_wait(pid: int, timeout_sec: float = 3.0):
+    if os.name != "nt" or not pid or pid <= 0:
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(int(pid))],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:
+        pass
+    _wait_pid_exit(pid, timeout_sec=timeout_sec)
+
+
+def _read_recorded_pid(pid_path: Path) -> int | None:
+    try:
+        if pid_path.exists():
+            raw = pid_path.read_text(encoding="utf-8").strip()
+            if raw.isdigit() and int(raw) > 0:
+                return int(raw)
+    except Exception:
+        pass
+    return None
+
+
 def _run_com_subprocess(req: dict, timeout_sec: int = 45) -> dict:
     if os.name != "nt" or _win32_client is None:
         return {"ok": False, "error": "COM kullanılamıyor."}
-    with tempfile.TemporaryDirectory() as tmpdir:
-        req_p = Path(tmpdir) / "com_req.json"
-        res_p = Path(tmpdir) / "com_res.json"
-        req_p.write_text(json.dumps(req, ensure_ascii=False), encoding="utf-8")
-        proc = None
-        try:
-            proc = subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve()), "--com-task", str(req_p), str(res_p)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            _, stderr = proc.communicate(timeout=timeout_sec)
-            if res_p.exists():
-                return json.loads(res_p.read_text(encoding="utf-8"))
-            err = (stderr or b"").decode("utf-8", errors="replace").strip()
-            return {"ok": False, "error": err or f"COM çıkış kodu {proc.returncode}"}
-        except subprocess.TimeoutExpired:
-            if proc is not None:
-                try:
-                    subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=5,
-                    )
-                except Exception:
-                    pass
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-            return {"ok": False, "error": "Office COM zaman aşımına uğradı."}
-        except Exception as ex:
-            return {"ok": False, "error": str(ex)}
+    lock_wait_ms = max(120_000, (timeout_sec + 15) * 1000)
+    with _acquire_com_lock(timeout_ms=lock_wait_ms) as locked:
+        if not locked:
+            return {"ok": False, "error": "Office COM kilidi zaman aşımına uğradı."}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            req_p = Path(tmpdir) / "com_req.json"
+            res_p = Path(tmpdir) / "com_res.json"
+            pid_p = Path(tmpdir) / "com_pid.txt"
+            com_req = dict(req)
+            com_req["_pidPath"] = str(pid_p)
+            req_p.write_text(json.dumps(com_req, ensure_ascii=False), encoding="utf-8")
+            proc = None
+            try:
+                proc = subprocess.Popen(
+                    [sys.executable, str(Path(__file__).resolve()), "--com-task", str(req_p), str(res_p)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                _, stderr = proc.communicate(timeout=timeout_sec)
+                spawned_pid = _read_recorded_pid(pid_p)
+                if spawned_pid and not _wait_pid_exit(spawned_pid, timeout_sec=3.0):
+                    _terminate_pid_and_wait(spawned_pid, timeout_sec=2.0)
+                if res_p.exists():
+                    return json.loads(res_p.read_text(encoding="utf-8"))
+                err = (stderr or b"").decode("utf-8", errors="replace").strip()
+                return {"ok": False, "error": err or f"COM çıkış kodu {proc.returncode}"}
+            except subprocess.TimeoutExpired:
+                if proc is not None:
+                    _terminate_pid_and_wait(proc.pid, timeout_sec=2.0)
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                spawned_pid = _read_recorded_pid(pid_p)
+                if spawned_pid:
+                    _terminate_pid_and_wait(spawned_pid, timeout_sec=3.0)
+                return {"ok": False, "error": "Office COM zaman aşımına uğradı."}
+            except Exception as ex:
+                spawned_pid = _read_recorded_pid(pid_p)
+                if spawned_pid and not _wait_pid_exit(spawned_pid, timeout_sec=2.0):
+                    _terminate_pid_and_wait(spawned_pid, timeout_sec=2.0)
+                return {"ok": False, "error": str(ex)}
 
 
 def _exec_com_task(req: dict) -> dict:
     import pythoncom
     import win32com.client
+
+    pid_path = req.get("_pidPath")
+
+    def record_pid(pid: int | None):
+        if pid and pid > 0 and pid_path:
+            try:
+                Path(pid_path).write_text(str(int(pid)), encoding="utf-8")
+            except Exception:
+                pass
 
     pythoncom.CoInitialize()
     try:
@@ -481,9 +625,21 @@ def _exec_com_task(req: dict) -> dict:
         _ensure_parent(dst)
 
         if app_kind == "word":
+            before_pids = _list_exe_pids("WINWORD.EXE")
             word = win32com.client.DispatchEx("Word.Application")
             doc = None
             try:
+                word_pid = None
+                try:
+                    if getattr(word, "Windows", None) is not None and word.Windows.Count > 0:
+                        word_pid = _pid_from_hwnd(int(word.ActiveWindow.Hwnd))
+                except Exception:
+                    word_pid = None
+                if not word_pid:
+                    new_pids = _list_exe_pids("WINWORD.EXE") - before_pids
+                    word_pid = next(iter(new_pids), None)
+                record_pid(word_pid)
+
                 word.Visible = False
                 word.DisplayAlerts = 0
                 try:
@@ -498,6 +654,12 @@ def _exec_com_task(req: dict) -> dict:
                     NoEncodingDialog=True,
                     Visible=False,
                 )
+                if not word_pid:
+                    try:
+                        word_pid = _pid_from_hwnd(int(doc.ActiveWindow.Hwnd))
+                        record_pid(word_pid)
+                    except Exception:
+                        pass
                 if fmt == "pdf":
                     doc.ExportAsFixedFormat(OutputFileName=dst, ExportFormat=17)  # wdExportFormatPDF
                 else:
@@ -520,15 +682,28 @@ def _exec_com_task(req: dict) -> dict:
                         doc.Close(SaveChanges=0)
                 except Exception:
                     pass
+                doc = None
                 try:
                     word.Quit(SaveChanges=0)
                 except Exception:
                     pass
+                word = None
 
         if app_kind == "excel":
+            before_pids = _list_exe_pids("EXCEL.EXE")
             excel = win32com.client.DispatchEx("Excel.Application")
             wb = None
             try:
+                excel_pid = None
+                try:
+                    excel_pid = _pid_from_hwnd(int(excel.Hwnd))
+                except Exception:
+                    excel_pid = None
+                if not excel_pid:
+                    new_pids = _list_exe_pids("EXCEL.EXE") - before_pids
+                    excel_pid = next(iter(new_pids), None)
+                record_pid(excel_pid)
+
                 excel.Visible = False
                 excel.DisplayAlerts = False
                 try:
@@ -566,24 +741,38 @@ def _exec_com_task(req: dict) -> dict:
                         wb.Close(SaveChanges=False)
                 except Exception:
                     pass
+                wb = None
                 try:
                     excel.Quit()
                 except Exception:
                     pass
+                excel = None
 
         if app_kind == "powerpoint":
+            before_pids = _list_exe_pids("POWERPNT.EXE")
             ppt = win32com.client.Dispatch("PowerPoint.Application")
-            had_open = False
+            had_open = bool(before_pids)
             pres = None
             try:
                 try:
-                    had_open = ppt.Presentations.Count > 0
-                except Exception:
-                    had_open = False
-                try:
-                    ppt.DisplayAlerts = 1  # ppAlertsNone
+                    if ppt.Presentations.Count > 0:
+                        had_open = True
                 except Exception:
                     pass
+                if not had_open:
+                    ppt_pid = None
+                    try:
+                        ppt_pid = _pid_from_hwnd(int(ppt.HWND))
+                    except Exception:
+                        ppt_pid = None
+                    if not ppt_pid:
+                        new_pids = _list_exe_pids("POWERPNT.EXE") - before_pids
+                        ppt_pid = next(iter(new_pids), None)
+                    record_pid(ppt_pid)
+                    try:
+                        ppt.DisplayAlerts = 1  # ppAlertsNone
+                    except Exception:
+                        pass
                 pres = ppt.Presentations.Open(src, ReadOnly=-1, Untitled=0, WithWindow=0)
                 if fmt == "pdf":
                     pres.SaveAs(dst, 32)  # ppSaveAsPDF
@@ -623,11 +812,13 @@ def _exec_com_task(req: dict) -> dict:
                         pres.Close()
                 except Exception:
                     pass
+                pres = None
                 try:
                     if not had_open and ppt.Presentations.Count == 0:
                         ppt.Quit()
                 except Exception:
                     pass
+                ppt = None
 
         if app_kind == "access":
             db_engine = win32com.client.Dispatch("DAO.DBEngine.120")
@@ -820,9 +1011,13 @@ def _read_doc_model(src_path: str, src_ext: str) -> dict:
         return {"title": title, "blocks": blocks}
 
     if ext == "rtf":
-        raw = Path(src_path).read_text(encoding="cp1254", errors="replace")
+        raw_bytes = Path(src_path).read_bytes()
+        m_cp = re.search(rb"\\ansicpg(\d+)", raw_bytes[:256])
+        cp = m_cp.group(1).decode("ascii") if m_cp else ""
+        rtf_enc = "utf-8" if cp == "65001" else ("cp1252" if cp == "1252" else "cp1254")
+        raw = raw_bytes.decode(rtf_enc, errors="replace")
         if rtf_to_text is not None:
-            txt = rtf_to_text(raw, errors="replace")
+            txt = rtf_to_text(raw, encoding=rtf_enc, errors="replace")
         else:
             txt = re.sub(r"\\[a-zA-Z]+-?\d* ?", "", raw).replace("{", "").replace("}", "")
         for ln in txt.splitlines():
@@ -910,15 +1105,40 @@ def _read_doc_model(src_path: str, src_ext: str) -> dict:
             raw = re.sub(r"<br\s*/?>", "\n", raw, flags=re.IGNORECASE)
             raw = re.sub(r"</(p|div|h[1-6]|li|tr)>", "\n", raw, flags=re.IGNORECASE)
             raw = html.unescape(re.sub(r"<[^>]+>", "", raw))
+        is_md = ext in ("md", "markdown")
+        table_buf = []
+
+        def _flush_md_table():
+            if not table_buf:
+                return
+            rows = []
+            for idx, tbl_ln in enumerate(table_buf):
+                cells = [c.strip() for c in tbl_ln.strip().strip("|").split("|")]
+                if idx == 1 and all(re.match(r"^:?-{2,}:?$", c) for c in cells if c):
+                    continue
+                rows.append(cells)
+            if rows:
+                blocks.append({"type": "table", "rows": rows})
+            table_buf.clear()
+
         for ln in raw.splitlines():
             st = ln.strip()
+            if is_md and st.startswith("|") and "|" in st[1:]:
+                table_buf.append(st)
+                continue
+            if is_md:
+                _flush_md_table()
             if not st:
                 continue
             m = re.match(r"^(#{1,3})\s+(.*)$", st)
-            if m and ext in ("md", "markdown"):
+            if m and is_md:
                 blocks.append({"type": "heading", "level": len(m.group(1)), "text": m.group(2)})
+            elif is_md and re.match(r"^[-*+]\s+", st):
+                blocks.append({"type": "para", "runs": [{"text": st, "bold": False, "italic": False, "mono": False}], "bullet": True})
             else:
                 blocks.append({"type": "para", "runs": [{"text": st, "bold": False, "italic": False, "mono": False}]})
+        if is_md:
+            _flush_md_table()
         return {"title": title, "blocks": blocks}
 
     if ext == "pdf":
@@ -953,6 +1173,10 @@ def _write_docx_from_model(model: dict, output_path: str):
         if bt == "heading":
             doc.add_heading(blk.get("text", ""), level=max(1, min(3, int(blk.get("level", 1)))))
         elif bt == "para":
+            if blk.get("bullet"):
+                text = re.sub(r"^[-*+]\s+", "", "".join(r.get("text", "") for r in blk.get("runs", [])))
+                doc.add_paragraph(text, style="List Bullet")
+                continue
             p = doc.add_paragraph()
             for r in blk.get("runs", []):
                 run = p.add_run(r.get("text", ""))
@@ -1449,18 +1673,24 @@ def _read_workbook(src_path: str, src_ext: str) -> list[dict]:
         return [{"name": Path(src_path).stem[:31] or "Veri", "rows": _dicts_to_rows(parsed)}]
 
     if ext == "xml":
-        root = ET.fromstring(Path(src_path).read_text(encoding="utf-8-sig"))
-        recs = []
-        for child in list(root):
-            d = {}
-            for k, v in child.attrib.items():
-                d[f"@{k}"] = v
-            for sub in list(child):
-                d[sub.tag] = sub.text or ""
-            if not d and child.text:
-                d["value"] = child.text.strip()
-            recs.append(d)
-        return [{"name": root.tag[:31] or "Veri", "rows": _dicts_to_rows(recs)}]
+        root = safe_xml_fromstring(Path(src_path).read_text(encoding="utf-8-sig"))
+        def _elems_to_recs(elems):
+            out = []
+            for child in elems:
+                d = {f"@{k}": v for k, v in child.attrib.items()}
+                for sub in list(child):
+                    d[sub.tag] = sub.text or ""
+                if not d and child.text:
+                    d["value"] = child.text.strip()
+                out.append(d)
+            return out
+        children = list(root)
+        if root.tag == "workbook" and children and all(c.tag == "sheet" for c in children):
+            for sh in children:
+                sname = (sh.attrib.get("name") or "Sayfa")[:31]
+                sheets.append({"name": sname, "rows": _dicts_to_rows(_elems_to_recs(list(sh)))})
+            return sheets or [{"name": "Veri", "rows": []}]
+        return [{"name": root.tag[:31] or "Veri", "rows": _dicts_to_rows(_elems_to_recs(children))}]
 
     if ext == "pdf":
         return _pdf_to_sheets(src_path)
@@ -1694,7 +1924,12 @@ def _sheets_to_xml(sheets: list[dict], output_path: str):
         rows = s.get("rows") or []
         if not rows:
             continue
-        headers = [re.sub(r"[^a-zA-Z0-9_-]", "_", str(h or f"col_{i + 1}")) or f"col_{i + 1}" for i, h in enumerate(rows[0])]
+        headers = []
+        for i, raw_h in enumerate(rows[0]):
+            h = re.sub(r"[^a-zA-Z0-9_-]", "_", str(raw_h or f"col_{i + 1}"))
+            if not h or (not h[0].isalpha() and h[0] != "_"):
+                h = "col_" + h
+            headers.append(h)
         for r in rows[1:]:
             rec = ET.SubElement(sh_el, "row")
             for i, h in enumerate(headers):
@@ -1842,6 +2077,53 @@ def _deck_to_model(deck: dict) -> dict:
     return {"title": deck.get("title", "Sunum"), "blocks": blocks}
 
 
+def _expand_deck_slides(slides: list[dict], max_table_rows: int = 15) -> list[dict]:
+    expanded: list[dict] = []
+    for sl in slides:
+        base_title = str(sl.get("title", ""))
+        bullets = list(sl.get("bullets") or [])
+        notes = str(sl.get("notes") or "")
+        table_chunks = [
+            rows[i:i + max_table_rows]
+            for rows in (sl.get("tables") or [])
+            if rows
+            for i in range(0, len(rows), max_table_rows)
+        ]
+        images = list(sl.get("images") or [])
+        items = [("table", tc) for tc in table_chunks] + [("image", im) for im in images]
+        if not items:
+            expanded.append({"title": base_title, "bullets": bullets, "tables": [], "images": [], "notes": notes})
+            continue
+
+        first_kind, first_val = items[0]
+        can_share_first = (not bullets) or (
+            len(bullets) <= 5 and (first_kind == "image" or len(first_val) <= 8)
+        )
+        if can_share_first:
+            expanded.append({
+                "title": base_title,
+                "bullets": bullets,
+                "tables": [first_val] if first_kind == "table" else [],
+                "images": [first_val] if first_kind == "image" else [],
+                "notes": notes,
+            })
+            rest = items[1:]
+        else:
+            expanded.append({"title": base_title, "bullets": bullets, "tables": [], "images": [], "notes": notes})
+            rest = items
+
+        cont_title = f"{base_title} (devam)" if base_title else "Devam"
+        for kind, val in rest:
+            expanded.append({
+                "title": cont_title,
+                "bullets": [],
+                "tables": [val] if kind == "table" else [],
+                "images": [val] if kind == "image" else [],
+                "notes": "",
+            })
+    return expanded
+
+
 def _write_pptx_from_deck(deck: dict, output_path: str):
     if PptxPresentation is None:
         raise RuntimeError("python-pptx yüklü değil.")
@@ -1851,7 +2133,7 @@ def _write_pptx_from_deck(deck: dict, output_path: str):
     prs.slide_height = PptxInches(7.5)
     blank = prs.slide_layouts[6]
 
-    for sl in deck.get("slides", []):
+    for sl in _expand_deck_slides(deck.get("slides", [])):
         slide = prs.slides.add_slide(blank)
         # Title bar
         tb_title = slide.shapes.add_textbox(PptxInches(0.6), PptxInches(0.45), PptxInches(12.1), PptxInches(0.9))
@@ -1878,18 +2160,21 @@ def _write_pptx_from_deck(deck: dict, output_path: str):
                     p.runs[0].font.size = PptxPt(18)
             top_in += min(3.4, 0.48 * len(bullets) + 0.3)
 
-        for rows in sl.get("tables", [])[:1]:
+        for rows in sl.get("tables", []):
             if rows:
-                nrows = min(len(rows), 15)
-                ncols = min(max(len(r) for r in rows), 10)
-                t_shape = slide.shapes.add_table(nrows, ncols, PptxInches(0.7), PptxInches(top_in), PptxInches(11.9), PptxInches(min(3.0, 0.4 * nrows)))
+                nrows = len(rows)
+                ncols = max((len(r) for r in rows), default=0)
+                if ncols <= 0:
+                    continue
+                t_height = min(max(1.2, 7.0 - top_in), max(1.0, 0.36 * nrows))
+                t_shape = slide.shapes.add_table(nrows, ncols, PptxInches(0.7), PptxInches(top_in), PptxInches(11.9), PptxInches(t_height))
                 tb = t_shape.table
                 for r_idx in range(nrows):
                     for c_idx in range(ncols):
                         val = str(rows[r_idx][c_idx]) if c_idx < len(rows[r_idx]) and rows[r_idx][c_idx] is not None else ""
                         tb.cell(r_idx, c_idx).text = val
 
-        for img_b in sl.get("images", [])[:1]:
+        for img_b in sl.get("images", []):
             try:
                 slide.shapes.add_picture(io.BytesIO(img_b), PptxInches(2.5), PptxInches(min(4.2, top_in)), height=PptxInches(3.0))
             except Exception:
@@ -1969,7 +2254,7 @@ def _write_odp_from_deck(deck: dict, output_path: str):
     master = odf_style.MasterPage(name="MyMaster", pagelayoutname=pagelayout)
     doc.masterstyles.addElement(master)
 
-    for idx, sl in enumerate(deck.get("slides", []), 1):
+    for idx, sl in enumerate(_expand_deck_slides(deck.get("slides", [])), 1):
         page = odf_draw.Page(name=f"Slayt{idx}", masterpagename=master)
         fr_t = odf_draw.Frame(width="26cm", height="2.4cm", x="1.8cm", y="1.0cm")
         tb_t = odf_draw.TextBox()
@@ -1978,25 +2263,51 @@ def _write_odp_from_deck(deck: dict, output_path: str):
         page.addElement(fr_t)
 
         bullets = sl.get("bullets") or []
+        tables = sl.get("tables") or []
+        images = sl.get("images") or []
         if bullets:
-            fr_b = odf_draw.Frame(width="26cm", height="11cm", x="1.8cm", y="3.8cm")
+            b_h = "4.0cm" if (tables or images) else "11cm"
+            fr_b = odf_draw.Frame(width="26cm", height=b_h, x="1.8cm", y="3.8cm")
             tb_b = odf_draw.TextBox()
             for b in bullets:
                 tb_b.addElement(odf_text.P(text=f"• {b}"))
             fr_b.addElement(tb_b)
             page.addElement(fr_b)
 
-        for img_b in sl.get("images", [])[:1]:
+        for t_idx, rows in enumerate(tables, 1):
+            if not rows:
+                continue
+            ncols = max((len(r) for r in rows), default=0)
+            if ncols <= 0:
+                continue
+            t_y = 8.0 if bullets else 3.8
+            t_h = min(16.0 - t_y, max(2.2, 0.72 * len(rows)))
+            fr_tb = odf_draw.Frame(width="26cm", height=f"{t_h:.2f}cm", x="1.8cm", y=f"{t_y:.2f}cm")
+            tb_el = odf_table.Table(name=f"Tablo_{idx}_{t_idx}")
+            for _ in range(ncols):
+                tb_el.addElement(odf_table.TableColumn())
+            for r in rows:
+                tr = odf_table.TableRow()
+                for c_idx in range(ncols):
+                    val = str(r[c_idx]) if c_idx < len(r) and r[c_idx] is not None else ""
+                    tc = odf_table.TableCell()
+                    tc.addElement(odf_text.P(text=val))
+                    tr.addElement(tc)
+                tb_el.addElement(tr)
+            fr_tb.addElement(tb_el)
+            page.addElement(fr_tb)
+
+        for img_b in images:
             try:
                 png_bytes, iw, ih = _normalize_image_png(img_b)
                 href = doc.addPictureFromString(png_bytes, "image/png")
                 max_w_cm = 24.0
-                max_h_cm = 10.5 if bullets else 12.0
+                max_h_cm = 7.5 if bullets else 12.0
                 ratio = min(max_w_cm / float(iw), max_h_cm / float(ih))
                 w_cm = max(1.0, iw * ratio)
                 h_cm = max(1.0, ih * ratio)
                 x_cm = (29.7 - w_cm) / 2.0
-                y_cm = 4.2 if bullets else (16.7 - h_cm) / 2.0
+                y_cm = 8.0 if bullets else (16.7 - h_cm) / 2.0
                 fr_i = odf_draw.Frame(width=f"{w_cm:.2f}cm", height=f"{h_cm:.2f}cm", x=f"{x_cm:.2f}cm", y=f"{y_cm:.2f}cm")
                 fr_i.addElement(odf_draw.Image(href=href))
                 page.addElement(fr_i)
@@ -2062,6 +2373,68 @@ def _save_ppt_from_pptx_builder(build_pptx_fn, output_path: str) -> dict:
     raise RuntimeError("PPT (97-2003) çıktısı için Microsoft PowerPoint gereklidir; PPTX seçebilirsiniz.")
 
 
+_SHEET_TARGETS = ("xlsx", "xls", "ods", "csv", "tsv", "json", "xml")
+
+
+def _ok(output_path: str, engine: str | None = None) -> dict:
+    res = {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
+    if engine:
+        res["engine"] = engine
+    return res
+
+
+def _export_sheets(sheets: list[dict], d: str, output_path: str) -> dict | None:
+    if d == "xlsx":
+        _write_xlsx(sheets, output_path)
+    elif d == "xls":
+        _write_xls(sheets, output_path)
+    elif d == "ods":
+        _write_ods(sheets, output_path)
+    elif d == "csv":
+        return _write_csv_or_tsv(sheets, output_path, ",", "csv")
+    elif d == "tsv":
+        return _write_csv_or_tsv(sheets, output_path, "\t", "tsv")
+    elif d == "json":
+        Path(output_path).write_text(_sheets_to_json(sheets), encoding="utf-8")
+    elif d == "xml":
+        _sheets_to_xml(sheets, output_path)
+    else:
+        return None
+    return _ok(output_path, f"{len(sheets)} sayfa")
+
+
+def _export_doc_model(model: dict, d: str, output_path: str, landscape: bool = False) -> dict | None:
+    if d == "docx":
+        _write_docx_from_model(model, output_path)
+    elif d == "rtf":
+        _write_rtf_from_model(model, output_path)
+    elif d == "odt":
+        _write_odt_from_model(model, output_path)
+    elif d == "doc":
+        return _save_doc_via_word_or_rtf(model, output_path)
+    elif d == "pdf":
+        _render_html_to_pdf(_wrap_html(model["title"], _model_to_html_body(model), landscape=landscape), output_path, landscape=landscape)
+    elif d == "html":
+        Path(output_path).write_text(_wrap_html(model["title"], _model_to_html_body(model), landscape=landscape), encoding="utf-8")
+    elif d == "md":
+        Path(output_path).write_text(_model_to_md(model), encoding="utf-8")
+    elif d == "txt":
+        Path(output_path).write_text(_model_to_txt(model), encoding="utf-8")
+    elif d == "tex":
+        Path(output_path).write_text(_model_to_tex(model), encoding="utf-8")
+    elif d in _SHEET_TARGETS:
+        return _export_sheets(_model_to_sheets(model), d, output_path)
+    elif d == "pptx":
+        _write_pptx_from_deck(_model_to_deck(model), output_path)
+    elif d == "ppt":
+        return _save_ppt_from_pptx_builder(lambda p: _write_pptx_from_deck(_model_to_deck(model), p), output_path)
+    elif d == "odp":
+        _write_odp_from_deck(_model_to_deck(model), output_path)
+    else:
+        return None
+    return _ok(output_path)
+
+
 def convert_office(src_path: str, output_path: str, src_ext: str, dst_fmt: str, req: dict | None = None) -> dict:
     req = req or {}
     s = (src_ext or Path(src_path).suffix).lower().strip(".")
@@ -2075,56 +2448,31 @@ def convert_office(src_path: str, output_path: str, src_ext: str, dst_fmt: str, 
     if req.get("operation") == "images_to_pptx":
         inputs = req.get("inputs") or [src_path]
         _write_pptx_from_images(inputs, output_path)
-        return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path), "engine": f"{len(inputs)} slayt"}
+        return _ok(output_path, f"{len(inputs)} slayt")
 
     # 2. PDF -> PowerPoint / Excel / Data / RTF / ODT / DOC
     if s == "pdf":
         if d == "pptx":
             _write_pptx_from_pdf(src_path, output_path)
-            return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
-        if d == "odp":
-            deck = _model_to_deck(_read_doc_model(src_path, "pdf"))
-            _write_odp_from_deck(deck, output_path)
-            return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
+            return _ok(output_path)
         if d == "ppt":
             return _save_ppt_from_pptx_builder(lambda p: _write_pptx_from_pdf(src_path, p), output_path)
-        if d in ("xlsx", "xls", "ods", "csv", "tsv", "json", "xml"):
-            sheets = _pdf_to_sheets(src_path)
-            if d == "xlsx":
-                _write_xlsx(sheets, output_path)
-            elif d == "xls":
-                _write_xls(sheets, output_path)
-            elif d == "ods":
-                _write_ods(sheets, output_path)
-            elif d == "csv":
-                return _write_csv_or_tsv(sheets, output_path, ",", "csv")
-            elif d == "tsv":
-                return _write_csv_or_tsv(sheets, output_path, "\t", "tsv")
-            elif d == "json":
-                Path(output_path).write_text(_sheets_to_json(sheets), encoding="utf-8")
-            else:
-                _sheets_to_xml(sheets, output_path)
-            return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path), "engine": f"{len(sheets)} sayfa"}
-        if d == "rtf":
-            _write_rtf_from_model(_read_doc_model(src_path, "pdf"), output_path)
-            return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
-        if d == "odt":
-            _write_odt_from_model(_read_doc_model(src_path, "pdf"), output_path)
-            return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
-        if d == "doc":
-            return _save_doc_via_word_or_rtf(_read_doc_model(src_path, "pdf"), output_path)
+        if d in _SHEET_TARGETS:
+            return _export_sheets(_pdf_to_sheets(src_path), d, output_path)
+        if d in ("odp", "rtf", "odt", "doc"):
+            return _export_doc_model(_read_doc_model(src_path, "pdf"), d, output_path)
 
     # 3. Single Image -> PPTX / PPT / ODP / PDF / PNG / JPG / DOCX / DOC / RTF / ODT / HTML / MD
     if s in IMAGE_EXTS:
         if d == "pptx":
             _write_pptx_from_images([src_path], output_path)
-            return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
+            return _ok(output_path)
         if d == "ppt":
             return _save_ppt_from_pptx_builder(lambda p: _write_pptx_from_images([src_path], p), output_path)
         if d == "odp":
             img_b = Path(src_path).read_bytes()
             _write_odp_from_deck({"title": Path(src_path).stem, "slides": [{"title": Path(src_path).stem, "bullets": [], "tables": [], "images": [img_b], "notes": ""}]}, output_path)
-            return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
+            return _ok(output_path)
         if d == "pdf":
             if Image is None:
                 raise RuntimeError("Pillow yüklü değil.")
@@ -2139,7 +2487,7 @@ def convert_office(src_path: str, output_path: str, src_ext: str, dst_fmt: str, 
                 else:
                     rgb = im.convert("RGB")
                 rgb.save(output_path, format="PDF", resolution=150.0)
-            return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
+            return _ok(output_path)
         if d in ("png", "jpg"):
             if Image is None:
                 raise RuntimeError("Pillow yüklü değil.")
@@ -2158,23 +2506,11 @@ def convert_office(src_path: str, output_path: str, src_ext: str, dst_fmt: str, 
                     else:
                         rgb = im.convert("RGB")
                     rgb.save(output_path, format="JPEG", quality=90)
-            return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
+            return _ok(output_path)
         if d in ("docx", "doc", "rtf", "odt", "html", "md"):
             img_b = Path(src_path).read_bytes()
             model = {"title": Path(src_path).stem, "blocks": [{"type": "image", "data": img_b, "ext": s}]}
-            if d == "docx":
-                _write_docx_from_model(model, output_path)
-            elif d == "doc":
-                return _save_doc_via_word_or_rtf(model, output_path)
-            elif d == "rtf":
-                _write_rtf_from_model(model, output_path)
-            elif d == "odt":
-                _write_odt_from_model(model, output_path)
-            elif d == "html":
-                Path(output_path).write_text(_wrap_html(model["title"], _model_to_html_body(model)), encoding="utf-8")
-            else:
-                Path(output_path).write_text(_model_to_md(model), encoding="utf-8")
-            return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
+            return _export_doc_model(model, d, output_path)
 
     # 4. Word / Rich Document Family
     if s in WORD_EXTS:
@@ -2184,7 +2520,7 @@ def convert_office(src_path: str, output_path: str, src_ext: str, dst_fmt: str, 
             if _find_office_exe("WINWORD.EXE") and _win32_client is not None:
                 cres = _run_com_subprocess({"app": "word", "inputPath": src_path, "outputPath": output_path, "targetFormat": d})
                 if cres.get("ok"):
-                    return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path), "engine": cres.get("engine")}
+                    return _ok(output_path, cres.get("engine"))
 
         if d in ("png", "jpg"):
             with tempfile.TemporaryDirectory() as tmpdir:
@@ -2194,56 +2530,15 @@ def convert_office(src_path: str, output_path: str, src_ext: str, dst_fmt: str, 
                 return _render_pdf_to_images(tmp_pdf, output_path, d, dpi, "sayfa")
 
         model = _read_doc_model(src_path, s)
-        if d == "docx":
-            _write_docx_from_model(model, output_path)
-        elif d == "rtf":
-            _write_rtf_from_model(model, output_path)
-        elif d == "odt":
-            _write_odt_from_model(model, output_path)
-        elif d == "doc":
-            return _save_doc_via_word_or_rtf(model, output_path)
-        elif d == "pdf":
-            _render_html_to_pdf(_wrap_html(model["title"], _model_to_html_body(model)), output_path)
-        elif d == "html":
-            Path(output_path).write_text(_wrap_html(model["title"], _model_to_html_body(model)), encoding="utf-8")
-        elif d == "md":
-            Path(output_path).write_text(_model_to_md(model), encoding="utf-8")
-        elif d == "txt":
-            Path(output_path).write_text(_model_to_txt(model), encoding="utf-8")
-        elif d == "tex":
-            Path(output_path).write_text(_model_to_tex(model), encoding="utf-8")
-        elif d in ("xlsx", "xls", "ods", "csv", "tsv"):
-            sheets = _model_to_sheets(model)
-            if d == "xlsx":
-                _write_xlsx(sheets, output_path)
-            elif d == "xls":
-                _write_xls(sheets, output_path)
-            elif d == "ods":
-                _write_ods(sheets, output_path)
-            elif d == "csv":
-                return _write_csv_or_tsv(sheets, output_path, ",", "csv")
-            else:
-                return _write_csv_or_tsv(sheets, output_path, "\t", "tsv")
-        elif d == "pptx":
-            _write_pptx_from_deck(_model_to_deck(model), output_path)
-        elif d == "ppt":
-            return _save_ppt_from_pptx_builder(lambda p: _write_pptx_from_deck(_model_to_deck(model), p), output_path)
-        elif d == "odp":
-            _write_odp_from_deck(_model_to_deck(model), output_path)
-        elif d == "json":
-            Path(output_path).write_text(_sheets_to_json(_model_to_sheets(model)), encoding="utf-8")
-        elif d == "xml":
-            _sheets_to_xml(_model_to_sheets(model), output_path)
-        else:
-            return {"ok": False, "error": f"Desteklenmeyen dönüşüm: {s} -> {d}"}
-        return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
+        res = _export_doc_model(model, d, output_path)
+        return res or {"ok": False, "error": f"Desteklenmeyen dönüşüm: {s} -> {d}"}
 
     # 5. Excel / Spreadsheet / Access Database / Data Family
     if s in SHEET_EXTS or s in DATA_EXTS:
         if s in SHEET_EXTS and s not in ("accdb", "mdb") and d in ("pdf",) and _find_office_exe("EXCEL.EXE") and _win32_client is not None:
             cres = _run_com_subprocess({"app": "excel", "inputPath": src_path, "outputPath": output_path, "targetFormat": "pdf"})
             if cres.get("ok"):
-                return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path), "engine": cres.get("engine")}
+                return _ok(output_path, cres.get("engine"))
 
         if d in ("png", "jpg"):
             with tempfile.TemporaryDirectory() as tmpdir:
@@ -2253,51 +2548,10 @@ def convert_office(src_path: str, output_path: str, src_ext: str, dst_fmt: str, 
                 return _render_pdf_to_images(tmp_pdf, output_path, d, dpi, "sayfa")
 
         sheets = _read_workbook(src_path, s)
-        if d == "xlsx":
-            _write_xlsx(sheets, output_path)
-        elif d == "xls":
-            _write_xls(sheets, output_path)
-        elif d == "ods":
-            _write_ods(sheets, output_path)
-        elif d == "csv":
-            return _write_csv_or_tsv(sheets, output_path, ",", "csv")
-        elif d == "tsv":
-            return _write_csv_or_tsv(sheets, output_path, "\t", "tsv")
-        elif d == "json":
-            Path(output_path).write_text(_sheets_to_json(sheets), encoding="utf-8")
-        elif d == "xml":
-            _sheets_to_xml(sheets, output_path)
-        elif d in ("pdf", "html", "md", "txt", "docx", "doc", "rtf", "odt", "tex"):
-            model = _sheets_to_model(Path(src_path).stem, sheets)
-            if d == "pdf":
-                _render_html_to_pdf(_wrap_html(model["title"], _model_to_html_body(model), landscape=True), output_path, landscape=True)
-            elif d == "html":
-                Path(output_path).write_text(_wrap_html(model["title"], _model_to_html_body(model), landscape=True), encoding="utf-8")
-            elif d == "md":
-                Path(output_path).write_text(_model_to_md(model), encoding="utf-8")
-            elif d == "txt":
-                Path(output_path).write_text(_model_to_txt(model), encoding="utf-8")
-            elif d == "docx":
-                _write_docx_from_model(model, output_path)
-            elif d == "doc":
-                return _save_doc_via_word_or_rtf(model, output_path)
-            elif d == "rtf":
-                _write_rtf_from_model(model, output_path)
-            elif d == "odt":
-                _write_odt_from_model(model, output_path)
-            elif d == "tex":
-                Path(output_path).write_text(_model_to_tex(model), encoding="utf-8")
-        elif d in ("pptx", "ppt", "odp"):
-            model = _sheets_to_model(Path(src_path).stem, sheets)
-            if d == "pptx":
-                _write_pptx_from_deck(_model_to_deck(model), output_path)
-            elif d == "ppt":
-                return _save_ppt_from_pptx_builder(lambda p: _write_pptx_from_deck(_model_to_deck(model), p), output_path)
-            else:
-                _write_odp_from_deck(_model_to_deck(model), output_path)
-        else:
-            return {"ok": False, "error": f"Desteklenmeyen tablo dönüşümü: {s} -> {d}"}
-        return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
+        res = _export_sheets(sheets, d, output_path)
+        if res is None:
+            res = _export_doc_model(_sheets_to_model(Path(src_path).stem, sheets), d, output_path, landscape=True)
+        return res or {"ok": False, "error": f"Desteklenmeyen tablo dönüşümü: {s} -> {d}"}
 
     # 6. PowerPoint / Presentation Family
     if s in SLIDE_EXTS:
@@ -2306,7 +2560,7 @@ def convert_office(src_path: str, output_path: str, src_ext: str, dst_fmt: str, 
                 cres = _run_com_subprocess({"app": "powerpoint", "inputPath": src_path, "outputPath": output_path, "targetFormat": d})
                 if cres.get("ok"):
                     actual = cres.get("outputPath") or output_path
-                    return {"ok": True, "outputPath": actual, "outputSize": os.path.getsize(actual), "engine": cres.get("engine")}
+                    return _ok(actual, cres.get("engine"))
 
         if d in ("png", "jpg"):
             with tempfile.TemporaryDirectory() as tmpdir:
@@ -2317,49 +2571,17 @@ def convert_office(src_path: str, output_path: str, src_ext: str, dst_fmt: str, 
         deck = _read_deck(src_path, s)
         if d == "pptx":
             _write_pptx_from_deck(deck, output_path)
-        elif d == "odp":
+            return _ok(output_path)
+        if d == "odp":
             _write_odp_from_deck(deck, output_path)
-        elif d == "pdf":
+            return _ok(output_path)
+        if d == "pdf":
             _deck_to_pdf(deck, output_path)
-        elif d in ("docx", "doc", "rtf", "odt", "html", "md", "txt", "tex"):
-            model = _deck_to_model(deck)
-            if d == "docx":
-                _write_docx_from_model(model, output_path)
-            elif d == "doc":
-                return _save_doc_via_word_or_rtf(model, output_path)
-            elif d == "rtf":
-                _write_rtf_from_model(model, output_path)
-            elif d == "odt":
-                _write_odt_from_model(model, output_path)
-            elif d == "html":
-                Path(output_path).write_text(_wrap_html(model["title"], _model_to_html_body(model)), encoding="utf-8")
-            elif d == "md":
-                Path(output_path).write_text(_model_to_md(model), encoding="utf-8")
-            elif d == "txt":
-                Path(output_path).write_text(_model_to_txt(model), encoding="utf-8")
-            elif d == "tex":
-                Path(output_path).write_text(_model_to_tex(model), encoding="utf-8")
-        elif d in ("xlsx", "xls", "ods", "csv", "tsv", "json", "xml"):
-            sheets = _model_to_sheets(_deck_to_model(deck))
-            if d == "xlsx":
-                _write_xlsx(sheets, output_path)
-            elif d == "xls":
-                _write_xls(sheets, output_path)
-            elif d == "ods":
-                _write_ods(sheets, output_path)
-            elif d == "csv":
-                return _write_csv_or_tsv(sheets, output_path, ",", "csv")
-            elif d == "tsv":
-                return _write_csv_or_tsv(sheets, output_path, "\t", "tsv")
-            elif d == "json":
-                Path(output_path).write_text(_sheets_to_json(sheets), encoding="utf-8")
-            else:
-                _sheets_to_xml(sheets, output_path)
-        elif d == "ppt":
+            return _ok(output_path)
+        if d == "ppt":
             return _save_ppt_from_pptx_builder(lambda p: _write_pptx_from_deck(deck, p), output_path)
-        else:
-            return {"ok": False, "error": f"Desteklenmeyen sunum dönüşümü: {s} -> {d}"}
-        return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
+        res = _export_doc_model(_deck_to_model(deck), d, output_path)
+        return res or {"ok": False, "error": f"Desteklenmeyen sunum dönüşümü: {s} -> {d}"}
 
     # 7. Text / Markdown / HTML / TeX -> All targets
     if s in TEXT_EXTS:
@@ -2371,49 +2593,8 @@ def convert_office(src_path: str, output_path: str, src_ext: str, dst_fmt: str, 
                 return _render_pdf_to_images(tmp_pdf, output_path, d, dpi, "sayfa")
 
         model = _read_doc_model(src_path, s)
-        if d == "docx":
-            _write_docx_from_model(model, output_path)
-        elif d == "rtf":
-            _write_rtf_from_model(model, output_path)
-        elif d == "odt":
-            _write_odt_from_model(model, output_path)
-        elif d == "doc":
-            return _save_doc_via_word_or_rtf(model, output_path)
-        elif d == "pdf":
-            _render_html_to_pdf(_wrap_html(model["title"], _model_to_html_body(model)), output_path)
-        elif d == "html":
-            Path(output_path).write_text(_wrap_html(model["title"], _model_to_html_body(model)), encoding="utf-8")
-        elif d == "md":
-            Path(output_path).write_text(_model_to_md(model), encoding="utf-8")
-        elif d == "txt":
-            Path(output_path).write_text(_model_to_txt(model), encoding="utf-8")
-        elif d == "tex":
-            Path(output_path).write_text(_model_to_tex(model), encoding="utf-8")
-        elif d in ("xlsx", "xls", "ods", "csv", "tsv", "json", "xml"):
-            sheets = _model_to_sheets(model)
-            if d == "xlsx":
-                _write_xlsx(sheets, output_path)
-            elif d == "xls":
-                _write_xls(sheets, output_path)
-            elif d == "ods":
-                _write_ods(sheets, output_path)
-            elif d == "csv":
-                return _write_csv_or_tsv(sheets, output_path, ",", "csv")
-            elif d == "tsv":
-                return _write_csv_or_tsv(sheets, output_path, "\t", "tsv")
-            elif d == "json":
-                Path(output_path).write_text(_sheets_to_json(sheets), encoding="utf-8")
-            else:
-                _sheets_to_xml(sheets, output_path)
-        elif d == "pptx":
-            _write_pptx_from_deck(_model_to_deck(model), output_path)
-        elif d == "ppt":
-            return _save_ppt_from_pptx_builder(lambda p: _write_pptx_from_deck(_model_to_deck(model), p), output_path)
-        elif d == "odp":
-            _write_odp_from_deck(_model_to_deck(model), output_path)
-        else:
-            return {"ok": False, "error": f"Desteklenmeyen dönüşüm: {s} -> {d}"}
-        return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
+        res = _export_doc_model(model, d, output_path)
+        return res or {"ok": False, "error": f"Desteklenmeyen dönüşüm: {s} -> {d}"}
 
     return {"ok": False, "error": f"Desteklenmeyen Office dönüşümü: {s} -> {d}"}
 

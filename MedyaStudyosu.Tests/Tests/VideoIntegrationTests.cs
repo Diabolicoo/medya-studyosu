@@ -331,4 +331,69 @@ public sealed class VideoIntegrationTests
 
         ws.Succeeded = true;
     }
+
+    [Fact]
+    public async Task VideoConcat_SilentAndAudioClip_MergesCleanly_AndRejectsMissingOrEmptyInput()
+    {
+        using var ws = new TestWorkspace(_fx, nameof(VideoConcat_SilentAndAudioClip_MergesCleanly_AndRejectsMissingOrEmptyInput));
+
+        var (silentClip, silentHash) = await ws.RegisterSourceAsync(_fx.VideoNoAudio);
+        var (audioClip, audioHash) = await ws.RegisterSourceAsync(_fx.SampleVideo3s);
+
+        var concatJob = await ws.RunAndWaitAsync(new JobStartRequest
+        {
+            FileIds = new List<string> { silentClip.FileId, audioClip.FileId },
+            Category = "video",
+            Operation = "video_concat",
+            TargetFormat = "mp4",
+            Preset = "fast",
+            Encoder = "cpu",
+        });
+
+        Assert.True(concatJob.Status == "completed", $"Silent+Audio concat failed: {concatJob.Error}");
+        Assert.NotNull(concatJob.OutputPath);
+        ws.Verifier.VerifyFileAndSize(_fx.VideoNoAudio, silentHash, concatJob.OutputPath!);
+        Assert.Equal(audioHash, TestWorkspace.ComputeSha256(_fx.SampleVideo3s));
+
+        var probe = await ws.Verifier.ProbeJsonAsync(concatJob.OutputPath!);
+        Assert.True(probe.HasVideo);
+        Assert.True(probe.HasAudio);
+        var expectedDur = (silentClip.Probe?.DurationSec ?? 0) + (audioClip.Probe?.DurationSec ?? 0);
+        Assert.True(Math.Abs((probe.DurationSec ?? 0) - expectedDur) <= 0.35, $"Expected ~{expectedDur}s merged duration, got {probe.DurationSec}");
+        await ws.Verifier.VerifyFullDecodeAsync(concatJob.OutputPath!);
+        await ws.Verifier.VerifyAudioIntegrityAsync(concatJob.OutputPath!);
+
+        // Verify #6 path validation in RunVideoConcatAsync for 0-byte and missing input files
+        var (tempCopy, _) = await ws.RegisterSourceAsync(_fx.SampleVideo3s, copyIntoTemp: true);
+        File.WriteAllBytes(tempCopy.StoredPath, Array.Empty<byte>());
+
+        var emptyFailJob = await ws.RunAndWaitAsync(new JobStartRequest
+        {
+            FileIds = new List<string> { audioClip.FileId, tempCopy.FileId },
+            Category = "video",
+            Operation = "video_concat",
+            TargetFormat = "mp4",
+            Preset = "fast",
+            Encoder = "cpu",
+        });
+        Assert.Equal("failed", emptyFailJob.Status);
+        Assert.Contains("0 bayt", emptyFailJob.Error ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.True(string.IsNullOrEmpty(emptyFailJob.PendingOutputPath) || !File.Exists(emptyFailJob.PendingOutputPath));
+
+        File.Delete(tempCopy.StoredPath);
+        var missingFailJob = await ws.RunAndWaitAsync(new JobStartRequest
+        {
+            FileIds = new List<string> { audioClip.FileId, tempCopy.FileId },
+            Category = "video",
+            Operation = "video_concat",
+            TargetFormat = "mp4",
+            Preset = "fast",
+            Encoder = "cpu",
+        });
+        Assert.Equal("failed", missingFailJob.Status);
+        Assert.Contains("bulunamadı", missingFailJob.Error ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.True(string.IsNullOrEmpty(missingFailJob.PendingOutputPath) || !File.Exists(missingFailJob.PendingOutputPath));
+
+        ws.Succeeded = true;
+    }
 }

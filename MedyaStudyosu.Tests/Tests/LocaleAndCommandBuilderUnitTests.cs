@@ -199,4 +199,77 @@ public sealed class LocaleAndCommandBuilderUnitTests
             try { Directory.Delete(tempRoot, recursive: true); } catch { }
         }
     }
+
+    [Theory]
+    [InlineData("", ".md", "docx", true)]
+    [InlineData("", ".docx", "pdf", false)]
+    [InlineData("", ".docx", "xlsx", true)]
+    [InlineData("", ".DOCX", "XLSX", true)]
+    [InlineData("", ".xls", "xlsx", false)]
+    [InlineData("", ".pptx", "ppt", false)]
+    [InlineData("", ".pdf", "docx", false)]
+    [InlineData("", ".pdf", "xlsx", true)]
+    [InlineData("", ".tex", "pdf", false)]
+    [InlineData("pdf_ocr", ".pdf", "pdf", false)]
+    [InlineData("pdf_compress", ".pdf", "pdf", false)]
+    [InlineData("pdf_split", ".pdf", "zip", true)]
+    [InlineData("", ".csv", "json", true)]
+    public void CanUseWarmWorker_RoutesComOcrAndHeavyJobsToColdEngine(string op, string srcExt, string dstFmt, bool expected)
+    {
+        Assert.Equal(expected, MediaJobService.CanUseWarmWorker(op, srcExt, dstFmt));
+    }
+
+    [Fact]
+    public async Task RunWithGpuFallbackAsync_HandlesFallbackCancelTimeoutSuccessAndCpuOnly()
+    {
+        // 1. GPU failure deletes partial file and falls back to CPU
+        var partial = Path.GetTempFileName();
+        File.WriteAllText(partial, "partial");
+        var calls = new List<string?>();
+        bool existedAtCpuCall = true;
+        var resFail = await MediaJobService.RunWithGpuFallbackAsync(partial, "h264_nvenc", enc =>
+        {
+            calls.Add(enc);
+            if (enc != null) throw new InvalidOperationException("gpu error");
+            existedAtCpuCall = File.Exists(partial);
+            return Task.CompletedTask;
+        });
+        Assert.Equal(new string?[] { "h264_nvenc", null }, calls);
+        Assert.Equal((null, true), resFail);
+        Assert.False(existedAtCpuCall);
+
+        // 2. TimeoutException propagates after 1 call
+        calls.Clear();
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            MediaJobService.RunWithGpuFallbackAsync(partial, "h264_nvenc", enc =>
+            {
+                calls.Add(enc);
+                throw new TimeoutException("timed out");
+            }));
+        Assert.Single(calls);
+
+        // 3. OperationCanceledException propagates after 1 call
+        calls.Clear();
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            MediaJobService.RunWithGpuFallbackAsync(partial, "h264_nvenc", enc =>
+            {
+                calls.Add(enc);
+                throw new OperationCanceledException();
+            }));
+        Assert.Single(calls);
+
+        // 4. AMF success returns ("AMF", false)
+        var resAmf = await MediaJobService.RunWithGpuFallbackAsync(partial, "h264_amf", _ => Task.CompletedTask);
+        Assert.Equal(("AMF", false), resAmf);
+
+        // 5. Null hwEnc runs CPU once and returns (null, false)
+        calls.Clear();
+        var resCpu = await MediaJobService.RunWithGpuFallbackAsync(partial, null, enc =>
+        {
+            calls.Add(enc);
+            return Task.CompletedTask;
+        });
+        Assert.Equal(new string?[] { null }, calls);
+        Assert.Equal((null, false), resCpu);
+    }
 }

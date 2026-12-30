@@ -917,7 +917,7 @@ public sealed class MediaJobService
             : null;
 
         job.Progress = 25;
-        var res = await _docService.RunEngineAsync(new
+        var res = await _docService.RunWorkerJobAsync(new
         {
             action = "image_process",
             inputs = new[] { file.StoredPath },
@@ -936,7 +936,7 @@ public sealed class MediaJobService
             watermarkPosition = req.WatermarkPosition,
             watermarkOpacity = req.WatermarkOpacity,
             watermarkScale = req.WatermarkScale,
-        }, job.Cts.Token, p => job.ActiveProcess = p);
+        }, job.Cts.Token, TimeSpan.FromMinutes(10));
 
         if (res.TryGetProperty("delegateFfmpeg", out var del) && del.ValueKind == JsonValueKind.True)
         {
@@ -1175,45 +1175,17 @@ public sealed class MediaJobService
                 hwEnc = await _hw.ResolveVendorAsync(req.Encoder, codec);
             }
 
-            if (hwEnc != null)
-            {
-                try
-                {
-                    await RunVideoEncodePassAsync(job, file, req, outPath, outExt, fmt, start, end, speed, expectedDur,
-                        pre, post, hasImgWm ? wmImgInfo!.StoredPath : null, wmOpStr, preset, crf, targetVideoKbps, hwEnc);
-                    var vendor = hwEnc.Contains("nvenc") ? "NVENC" : hwEnc.Contains("qsv") ? "QSV" : "AMF";
-                    job.EngineNote = targetVideoKbps.HasValue
-                        ? $"Hedef {req.TargetSizeMb!.Value.ToString("0.##", CultureInfo.InvariantCulture)} MB · {targetVideoKbps} kbps · GPU: {vendor}"
-                        : $"GPU: {vendor}";
-                    return;
-                }
-                catch (OperationCanceledException)
-                {
-                    throw;
-                }
-                catch (TimeoutException)
-                {
-                    throw;
-                }
-                catch
-                {
-                    TryDeleteFile(outPath);
-                    // Fallback to CPU
-                    await RunVideoEncodePassAsync(job, file, req, outPath, outExt, fmt, start, end, speed, expectedDur,
-                        pre, post, hasImgWm ? wmImgInfo!.StoredPath : null, wmOpStr, preset, crf, targetVideoKbps, null);
-                    job.EngineNote = targetVideoKbps.HasValue
-                        ? $"Hedef {req.TargetSizeMb!.Value.ToString("0.##", CultureInfo.InvariantCulture)} MB · {targetVideoKbps} kbps · GPU başarısız, CPU kullanıldı"
-                        : "GPU kodlama başarısız oldu, CPU ile kodlandı";
-                    return;
-                }
-            }
-
-            await RunVideoEncodePassAsync(job, file, req, outPath, outExt, fmt, start, end, speed, expectedDur,
-                pre, post, hasImgWm ? wmImgInfo!.StoredPath : null, wmOpStr, preset, crf, targetVideoKbps, null);
-            if (targetVideoKbps.HasValue)
-            {
-                job.EngineNote = $"Hedef {req.TargetSizeMb!.Value.ToString("0.##", CultureInfo.InvariantCulture)} MB · {targetVideoKbps} kbps";
-            }
+            var (vendor, gpuFailed) = await RunWithGpuFallbackAsync(outPath, hwEnc, enc => RunVideoEncodePassAsync(job, file, req, outPath, outExt, fmt, start, end, speed, expectedDur,
+                pre, post, hasImgWm ? wmImgInfo!.StoredPath : null, wmOpStr, preset, crf, targetVideoKbps, enc));
+            var targetNote = targetVideoKbps.HasValue
+                ? $"Hedef {req.TargetSizeMb!.Value.ToString("0.##", CultureInfo.InvariantCulture)} MB · {targetVideoKbps} kbps"
+                : null;
+            if (vendor != null)
+                job.EngineNote = targetNote != null ? $"{targetNote} · GPU: {vendor}" : $"GPU: {vendor}";
+            else if (gpuFailed)
+                job.EngineNote = targetNote != null ? $"{targetNote} · GPU başarısız, CPU kullanıldı" : "GPU kodlama başarısız oldu, CPU ile kodlandı";
+            else if (targetNote != null)
+                job.EngineNote = targetNote;
         }
         finally
         {
@@ -1540,6 +1512,7 @@ public sealed class MediaJobService
         for (int i = 0; i < files.Count; i++)
         {
             var f = files[i];
+            ValidateInputAndOutputPaths(f.StoredPath, outPath);
             args.Add("-i");
             args.Add(f.StoredPath);
             totalDur += f.Probe!.DurationSec!.Value;
@@ -1584,34 +1557,25 @@ public sealed class MediaJobService
         var crf = Math.Clamp(req.Crf, 16, 42);
         var hwEnc = await _hw.ResolveVendorAsync(req.Encoder, "h264");
 
-        if (hwEnc != null)
+        var (vendor, gpuFailed) = await RunWithGpuFallbackAsync(outPath, hwEnc, enc =>
         {
-            var gpuArgs = new List<string>(args);
-            AppendGpuEncoderArgs(gpuArgs, hwEnc, crf, null, isHevc: false);
-            gpuArgs.AddRange(new[] { "-movflags", "+faststart" });
-            if (req.Mute) gpuArgs.Add("-an");
-            else gpuArgs.AddRange(new[] { "-c:a", "aac", "-b:a", "128k" });
-            gpuArgs.Add(outPath);
-            try
+            var a = new List<string>(args);
+            if (enc != null)
             {
-                await RunFfmpegWithProgressAsync(job, gpuArgs, outPath, totalDur);
-                job.EngineNote = $"GPU: {(hwEnc.Contains("nvenc") ? "NVENC" : hwEnc.Contains("qsv") ? "QSV" : "AMF")}";
-                return;
+                AppendGpuEncoderArgs(a, enc, crf, null, isHevc: false);
+                a.AddRange(new[] { "-movflags", "+faststart" });
             }
-            catch (OperationCanceledException) { throw; }
-            catch
+            else
             {
-                TryDeleteFile(outPath);
-                job.EngineNote = "GPU kodlama başarısız oldu, CPU ile kodlandı";
+                a.AddRange(new[] { "-c:v", "libx264", "-preset", preset, "-crf", crf.ToString(CultureInfo.InvariantCulture), "-pix_fmt", "yuv420p", "-movflags", "+faststart" });
             }
-        }
-
-        args.AddRange(new[] { "-c:v", "libx264", "-preset", preset, "-crf", crf.ToString(CultureInfo.InvariantCulture), "-pix_fmt", "yuv420p", "-movflags", "+faststart" });
-        if (req.Mute) args.Add("-an");
-        else args.AddRange(new[] { "-c:a", "aac", "-b:a", "128k" });
-        args.Add(outPath);
-
-        await RunFfmpegWithProgressAsync(job, args, outPath, totalDur);
+            if (req.Mute) a.Add("-an");
+            else a.AddRange(new[] { "-c:a", "aac", "-b:a", "128k" });
+            a.Add(outPath);
+            return RunFfmpegWithProgressAsync(job, a, outPath, totalDur);
+        });
+        if (vendor != null) job.EngineNote = $"GPU: {vendor}";
+        else if (gpuFailed) job.EngineNote = "GPU kodlama başarısız oldu, CPU ile kodlandı";
     }
 
     // -----------------------------------------------------------------------
@@ -1737,9 +1701,11 @@ public sealed class MediaJobService
 
         for (int i = 0; i < files.Count; i++)
         {
+            var f = files[i];
+            ValidateInputAndOutputPaths(f.StoredPath, outPath);
             args.Add("-i");
-            args.Add(files[i].StoredPath);
-            totalDur += files[i].Probe?.DurationSec ?? 0;
+            args.Add(f.StoredPath);
+            totalDur += f.Probe?.DurationSec ?? 0;
             fcParts.Add($"[{i}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}]");
             concatInputs.Append($"[a{i}]");
         }
@@ -1794,7 +1760,7 @@ public sealed class MediaJobService
         ValidateInputAndOutputPaths(file.StoredPath, outPath);
         job.Progress = 25;
 
-        var res = await _docService.RunEngineAsync(new
+        var payload = new
         {
             action = "doc_convert",
             operation = op,
@@ -1821,9 +1787,63 @@ public sealed class MediaJobService
             metaKeywords = req.MetaKeywords,
             clearMetadata = req.ClearMetadata,
             ocrLanguage = req.OcrLanguage,
-        }, job.Cts.Token, p => job.ActiveProcess = p);
+        };
+
+        var res = CanUseWarmWorker(op, file.Extension, fmt)
+            ? await _docService.RunWorkerJobAsync(payload, job.Cts.Token, TimeSpan.FromMinutes(10))
+            : await _docService.RunEngineAsync(payload, job.Cts.Token, p => job.ActiveProcess = p);
 
         FinalizeEngineResult(job, res, outPath);
+    }
+
+    // shortcut: allowlist mirrors office_engine COM/OCR/heavy routing (Word/Excel/PowerPoint COM, pdf2docx, OCR, compress, LaTeX); keep in sync if Python routing changes.
+    private static readonly HashSet<string> WarmDocOps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "pdf_split", "pdf_protect", "pdf_unlock", "pdf_stamp", "pdf_metadata", "pdf_extract_images", "pdf_to_images",
+    };
+    private static readonly HashSet<string> WarmOfficeSrc = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "docx", "docm", "dotx", "dotm", "rtf", "odt", "xlsx", "xlsm", "xltx", "xltm", "ods",
+        "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "odp",
+    };
+    private static readonly HashSet<string> WarmPlainSrc = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "md", "markdown", "txt", "html", "htm", "csv", "tsv", "json", "xml",
+    };
+
+    internal static bool CanUseWarmWorker(string? op, string srcExt, string targetFmt)
+    {
+        var src = (srcExt ?? "").TrimStart('.').ToLowerInvariant();
+        var dst = (targetFmt ?? "").ToLowerInvariant();
+        if (!string.IsNullOrEmpty(op)) return WarmDocOps.Contains(op);
+        if (dst is "doc" or "ppt") return false;
+        if (WarmPlainSrc.Contains(src)) return true;
+        if (WarmOfficeSrc.Contains(src)) return dst is not ("pdf" or "png" or "jpg" or "jpeg");
+        if (src == "pdf") return dst != "docx";
+        return false;
+    }
+
+    // Single place for GPU->CPU fallback: cancellation and timeouts propagate; any other GPU failure deletes partial output and re-encodes on CPU.
+    internal static async Task<(string? Vendor, bool GpuFailed)> RunWithGpuFallbackAsync(string outPath, string? hwEnc, Func<string?, Task> encode)
+    {
+        if (hwEnc == null)
+        {
+            await encode(null);
+            return (null, false);
+        }
+        try
+        {
+            await encode(hwEnc);
+            return (hwEnc.Contains("nvenc") ? "NVENC" : hwEnc.Contains("qsv") ? "QSV" : "AMF", false);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (TimeoutException) { throw; }
+        catch
+        {
+            TryDeleteFile(outPath);
+        }
+        await encode(null);
+        return (null, true);
     }
 
     // -----------------------------------------------------------------------

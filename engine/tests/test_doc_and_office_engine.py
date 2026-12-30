@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -435,6 +436,228 @@ Bu bir çevrimdışı Türkçe test belgesidir: ğüşıöçĞÜŞİÖÇ.
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(res_file.read_text(encoding="utf-8"))
         self.assertFalse(data.get("ok"))
+
+    def test_09_xlsx_xml_roundtrip_25_rows_numeric_headers(self) -> None:
+        from openpyxl import load_workbook
+
+        xlsx_in = self.tmp / "buyuk_tablo.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Satislar"
+        ws.append(["2025", "-Fark", "Şehir"])
+        for i in range(1, 26):
+            ws.append([1000 + i, -i, f"İl_{i:02d}"])
+        wb.save(str(xlsx_in))
+
+        xml_mid = self.tmp / "buyuk_tablo.xml"
+        res_xml = doc_engine.action_doc_convert({
+            "inputs": [str(xlsx_in)],
+            "outputPath": str(xml_mid),
+            "targetFormat": "xml",
+        })
+        self.assertTrue(res_xml.get("ok"), res_xml)
+        xml_txt = xml_mid.read_text(encoding="utf-8")
+        self.assertIn("<col_2025>", xml_txt)
+        self.assertIn("<col_-Fark>", xml_txt)
+
+        xlsx_back = self.tmp / "buyuk_tablo_geri.xlsx"
+        res_back = doc_engine.action_doc_convert({
+            "inputs": [str(xml_mid)],
+            "outputPath": str(xlsx_back),
+            "targetFormat": "xlsx",
+        })
+        self.assertTrue(res_back.get("ok"), res_back)
+        wb_back = load_workbook(str(xlsx_back))
+        try:
+            self.assertIn("Satislar", wb_back.sheetnames)
+            rows_back = list(wb_back["Satislar"].iter_rows(values_only=True))
+            self.assertEqual(len(rows_back), 26)
+            self.assertEqual(rows_back[0][0], "col_2025")
+            self.assertEqual(str(rows_back[1][2]), "İl_01")
+            self.assertEqual(str(rows_back[25][2]), "İl_25")
+        finally:
+            wb_back.close()
+
+    def test_10_docx_to_pptx_and_odp_table_preservation(self) -> None:
+        from odf.opendocument import load as odf_load
+        from odf import draw as odf_draw, table as odf_table, text as odf_text
+
+        docx_multi = self.tmp / "coklu_tablo.docx"
+        d = DocxDocument()
+        d.add_heading("Bölüm 1", level=1)
+        d.add_paragraph("Giriş açıklaması")
+        t1 = d.add_table(rows=22, cols=2)
+        t1.cell(0, 0).text = "Sıra"
+        t1.cell(0, 1).text = "Değer"
+        for r in range(1, 22):
+            t1.cell(r, 0).text = f"Satır_{r:02d}"
+            t1.cell(r, 1).text = str(r * 10)
+        t2 = d.add_table(rows=3, cols=2)
+        t2.cell(0, 0).text = "Özet"
+        t2.cell(0, 1).text = "Sonuç"
+        t2.cell(1, 0).text = "Toplam"
+        t2.cell(1, 1).text = "2310"
+        t2.cell(2, 0).text = "Durum"
+        t2.cell(2, 1).text = "Tamam"
+        d.save(str(docx_multi))
+
+        pptx_out = self.tmp / "coklu_tablo.pptx"
+        res_pptx = doc_engine.action_doc_convert({
+            "inputs": [str(docx_multi)],
+            "outputPath": str(pptx_out),
+            "targetFormat": "pptx",
+        })
+        self.assertTrue(res_pptx.get("ok"), res_pptx)
+        prs = Presentation(str(pptx_out))
+        pptx_rows = [
+            [c.text.strip() for c in row.cells]
+            for sl in prs.slides
+            for shp in sl.shapes
+            if shp.has_table
+            for row in shp.table.rows
+        ]
+        self.assertEqual(len(pptx_rows), 25)
+        flat_pptx = {c for r in pptx_rows for c in r}
+        self.assertIn("Satır_21", flat_pptx)
+        self.assertIn("2310", flat_pptx)
+        self.assertIn("Tamam", flat_pptx)
+
+        odp_out = self.tmp / "coklu_tablo.odp"
+        res_odp = doc_engine.action_doc_convert({
+            "inputs": [str(docx_multi)],
+            "outputPath": str(odp_out),
+            "targetFormat": "odp",
+        })
+        self.assertTrue(res_odp.get("ok"), res_odp)
+        odp_doc = odf_load(str(odp_out))
+        odp_rows = []
+        for page in odp_doc.presentation.getElementsByType(odf_draw.Page):
+            for tb in page.getElementsByType(odf_table.Table):
+                for tr in tb.getElementsByType(odf_table.TableRow):
+                    row_vals = []
+                    for tc in tr.getElementsByType(odf_table.TableCell):
+                        txt = "".join(
+                            getattr(n, "data", "")
+                            for p in tc.getElementsByType(odf_text.P)
+                            for n in p.childNodes
+                        ).strip()
+                        row_vals.append(txt)
+                    odp_rows.append(row_vals)
+        self.assertEqual(len(odp_rows), 25)
+        flat_odp = {c for r in odp_rows for c in r}
+        self.assertIn("Satır_21", flat_odp)
+        self.assertIn("2310", flat_odp)
+        self.assertIn("Tamam", flat_odp)
+
+    def test_11_markdown_tables_bullets_and_order_preserved(self) -> None:
+        md_in = self.tmp / "rapor.md"
+        md_in.write_text(
+            "# Rapor\n\n"
+            "- Birinci madde\n"
+            "- İkinci madde\n\n"
+            "| Şehir | Adet |\n"
+            "|---|---|\n"
+            "| İstanbul | 12 |\n"
+            "| Ankara | 7 |\n\n"
+            "Son paragraf.\n",
+            encoding="utf-8",
+        )
+
+        docx_out = self.tmp / "rapor_md.docx"
+        res_docx = doc_engine.action_doc_convert({
+            "inputs": [str(md_in)],
+            "outputPath": str(docx_out),
+            "targetFormat": "docx",
+        })
+        self.assertTrue(res_docx.get("ok"), res_docx)
+        doc = DocxDocument(str(docx_out))
+        self.assertEqual(len(doc.tables), 1)
+        self.assertEqual(len(doc.tables[0].rows), 3)
+        self.assertEqual(doc.tables[0].cell(1, 0).text.strip(), "İstanbul")
+        self.assertTrue(
+            any(p.style and p.style.name == "List Bullet" and p.text.strip() == "Birinci madde" for p in doc.paragraphs),
+            [(p.style.name if p.style else None, p.text) for p in doc.paragraphs],
+        )
+
+        html_out = self.tmp / "rapor_md.html"
+        res_html = doc_engine.action_doc_convert({
+            "inputs": [str(md_in)],
+            "outputPath": str(html_out),
+            "targetFormat": "html",
+        })
+        self.assertTrue(res_html.get("ok"), res_html)
+        html_txt = html_out.read_text(encoding="utf-8")
+        self.assertIn("<table>", html_txt)
+        self.assertIn("İstanbul", html_txt)
+
+        md_back = self.tmp / "rapor_back.md"
+        res_md = doc_engine.action_doc_convert({
+            "inputs": [str(docx_out)],
+            "outputPath": str(md_back),
+            "targetFormat": "md",
+        })
+        self.assertTrue(res_md.get("ok"), res_md)
+        md_txt = md_back.read_text(encoding="utf-8")
+        self.assertIn("| İstanbul | 12 |", md_txt)
+        self.assertIn("Son paragraf.", md_txt)
+        self.assertLess(md_txt.index("| İstanbul | 12 |"), md_txt.index("Son paragraf."))
+
+        csv_in = self.tmp / "sehir.csv"
+        csv_in.write_text("Sehir,Adet\nİstanbul,12\nAnkara,7\n", encoding="utf-8-sig")
+        xml_mid = self.tmp / "sehir.xml"
+        res_xml = doc_engine.action_doc_convert({
+            "inputs": [str(csv_in)],
+            "outputPath": str(xml_mid),
+            "targetFormat": "xml",
+        })
+        self.assertTrue(res_xml.get("ok"), res_xml)
+        csv_back = self.tmp / "sehir_back.csv"
+        res_csv = doc_engine.action_doc_convert({
+            "inputs": [str(xml_mid)],
+            "outputPath": str(csv_back),
+            "targetFormat": "csv",
+        })
+        self.assertTrue(res_csv.get("ok"), res_csv)
+        final_csv = csv_back.read_text(encoding="utf-8-sig")
+        self.assertIn("İstanbul", final_csv)
+        self.assertIn("Ankara", final_csv)
+
+    def test_12_export_matrix_and_engine_metadata(self) -> None:
+        docx_in = self.tmp / "m_docx.docx"
+        _make_sample_docx(docx_in)
+        xlsx_in = self.tmp / "m_xlsx.xlsx"
+        _make_sample_xlsx(xlsx_in)
+        pptx_in = self.tmp / "m_pptx.pptx"
+        _make_sample_pptx(pptx_in)
+        pdf_in = self.tmp / "m_pdf.pdf"
+        _make_sample_pdf(pdf_in, page_count=2, with_image=False)
+        md_in = self.tmp / "m_not.md"
+        md_in.write_text("# Başlık\n\nTürkçe paragraf: ğüşıöç.\n", encoding="utf-8")
+        csv_in = self.tmp / "m_veri.csv"
+        csv_in.write_text("Sehir,Adet\nİstanbul,12\nAnkara,7\n", encoding="utf-8-sig")
+
+        matrix = [
+            ("docx", docx_in, ("rtf", "odt", "html", "md", "txt", "tex", "xlsx", "xls", "ods", "csv", "tsv", "json", "xml", "pptx", "odp")),
+            ("xlsx", xlsx_in, ("xls", "ods", "csv", "tsv", "json", "xml", "docx", "rtf", "odt", "html", "md", "txt", "tex", "pptx", "odp")),
+            ("pptx", pptx_in, ("odp", "docx", "rtf", "odt", "html", "md", "txt", "tex", "xlsx", "xls", "ods", "csv", "tsv", "json", "xml")),
+            ("pdf", pdf_in, ("docx", "rtf", "odt", "md", "txt", "html", "tex", "xlsx", "xls", "ods", "csv", "tsv", "json", "xml", "pptx", "odp")),
+            ("md", md_in, ("docx", "rtf", "odt", "html", "txt", "tex", "xlsx", "csv", "json", "xml", "pptx", "odp", "pdf")),
+            ("csv", csv_in, ("tsv", "json", "xml", "md", "html", "pdf", "xlsx", "ods", "docx")),
+        ]
+        for src_name, src_path, targets in matrix:
+            for dst in targets:
+                with self.subTest(src=src_name, dst=dst):
+                    out_path = self.tmp / f"{src_path.stem}_to_{dst}.{dst}"
+                    res = doc_engine.action_doc_convert({
+                        "inputs": [str(src_path)],
+                        "outputPath": str(out_path),
+                        "targetFormat": dst,
+                    })
+                    self.assertTrue(res.get("ok"), f"{src_name}->{dst} failed: {res}")
+                    actual = Path(res.get("outputPath") or out_path)
+                    self.assertTrue(actual.exists() and actual.stat().st_size > 0, f"{src_name}->{dst} missing output: {actual}")
+                    if src_name in ("docx", "xlsx", "pptx", "pdf") and dst in ("xlsx", "xls", "ods", "json", "xml"):
+                        self.assertRegex(res.get("engine") or "", r"^\d+ sayfa", f"{src_name}->{dst} missing engine metadata: {res}")
 
 
 if __name__ == "__main__":

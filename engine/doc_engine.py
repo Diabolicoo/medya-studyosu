@@ -8,7 +8,6 @@ Invoked exclusively via JSON files:
 
 import argparse
 import base64
-import csv
 import html
 import io
 import json
@@ -20,7 +19,6 @@ import subprocess
 import sys
 import tempfile
 import traceback
-import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -1463,112 +1461,6 @@ def _markdown_to_html_body(md_text: str) -> str:
     return "\n".join(out)
 
 
-def _docx_to_html_body(docx_path: str) -> str:
-    if DocxDocument is None:
-        raise RuntimeError("python-docx yüklü değil.")
-    d = DocxDocument(docx_path)
-    out = []
-    # Preserve order of paragraphs and tables via XML body children
-    from docx.oxml.ns import qn
-    from docx.table import Table
-    from docx.text.paragraph import Paragraph
-
-    for child in d.element.body.iterchildren():
-        if child.tag == qn("w:p"):
-            p = Paragraph(child, d)
-            for node in child.iter():
-                if node.tag.endswith("}blip"):
-                    rid = node.attrib.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed")
-                    if rid:
-                        part = d.part.related_parts.get(rid)
-                        blob = getattr(part, "blob", None) if part is not None else None
-                        if blob:
-                            mime = getattr(part, "content_type", None) or "image/png"
-                            b64 = base64.b64encode(blob).decode("ascii")
-                            out.append(f'<p><img src="data:{html.escape(mime)};base64,{b64}" style="max-width:100%;height:auto;" alt="" /></p>')
-            txt = p.text.strip()
-            if not txt:
-                continue
-            style_name = (p.style.name or "").lower() if p.style else ""
-            if "heading 1" in style_name or "title" in style_name:
-                out.append(f"<h1>{html.escape(txt)}</h1>")
-            elif "heading 2" in style_name:
-                out.append(f"<h2>{html.escape(txt)}</h2>")
-            elif "heading 3" in style_name:
-                out.append(f"<h3>{html.escape(txt)}</h3>")
-            else:
-                runs_html = []
-                for r in p.runs:
-                    t = html.escape(r.text)
-                    if r.bold:
-                        t = f"<strong>{t}</strong>"
-                    if r.italic:
-                        t = f"<em>{t}</em>"
-                    runs_html.append(t)
-                out.append(f"<p>{''.join(runs_html) if runs_html else html.escape(txt)}</p>")
-        elif child.tag == qn("w:tbl"):
-            tb = Table(child, d)
-            out.append("<table>")
-            for r_idx, row in enumerate(tb.rows):
-                tag = "th" if r_idx == 0 else "td"
-                cells = "".join(f"<{tag}>{html.escape(c.text.strip())}</{tag}>" for c in row.cells)
-                out.append(f"<tr>{cells}</tr>")
-            out.append("</table>")
-    return "\n".join(out)
-
-
-def _docx_to_md_or_txt(docx_path: str, fmt: str) -> str:
-    d = DocxDocument(docx_path)
-    out = []
-    for p in d.paragraphs:
-        txt = p.text.strip()
-        if not txt:
-            continue
-        if fmt == "txt":
-            out.append(txt)
-        else:
-            st = (p.style.name or "").lower() if p.style else ""
-            if "heading 1" in st or "title" in st:
-                out.append(f"# {txt}")
-            elif "heading 2" in st:
-                out.append(f"## {txt}")
-            elif "heading 3" in st:
-                out.append(f"### {txt}")
-            else:
-                out.append(txt)
-    for tb in d.tables:
-        if fmt == "txt":
-            for r in tb.rows:
-                out.append("\t".join(c.text.replace("\n", " ").strip() for c in r.cells))
-        else:
-            for r_idx, r in enumerate(tb.rows):
-                line = "| " + " | ".join(c.text.replace("\n", " ").strip() for c in r.cells) + " |"
-                out.append(line)
-                if r_idx == 0:
-                    out.append("| " + " | ".join("---" for _ in r.cells) + " |")
-    return "\n\n".join(out) + "\n"
-
-
-def _write_text_to_docx(text: str, is_markdown: bool, output_path: str):
-    if DocxDocument is None:
-        raise RuntimeError("python-docx yüklü değil.")
-    d = DocxDocument()
-    for line in text.splitlines():
-        st = line.strip()
-        if not st:
-            continue
-        if is_markdown:
-            m_h = re.match(r"^(#{1,4})\s+(.*)$", st)
-            if m_h:
-                d.add_heading(m_h.group(2), level=min(4, len(m_h.group(1))))
-                continue
-            if re.match(r"^[-*+]\s+", st):
-                d.add_paragraph(re.sub(r"^[-*+]\s+", "", st), style="List Bullet")
-                continue
-        d.add_paragraph(st)
-    d.save(output_path)
-
-
 def _html_to_text(html_str: str) -> str:
     txt = re.sub(r"<(script|style)[^>]*>.*?</\1>", "", html_str, flags=re.DOTALL | re.IGNORECASE)
     txt = re.sub(r"<br\s*/?>", "\n", txt, flags=re.IGNORECASE)
@@ -1651,102 +1543,6 @@ def _unique_ext_path(base_output_path: str, new_ext: str) -> str:
         if not c2.exists():
             return str(c2)
     return str(cand)
-
-
-def _tabular_convert(input_path: str, output_path: str, src_fmt: str, dst_fmt: str):
-    rows: list[dict] = []
-    headers: list[str] = []
-
-    raw_text = Path(input_path).read_text(encoding="utf-8-sig")
-
-    if src_fmt in ("csv", "tsv"):
-        delim = "\t" if src_fmt == "tsv" else ","
-        reader = csv.DictReader(io.StringIO(raw_text), delimiter=delim)
-        headers = list(reader.fieldnames or [])
-        rows = [dict(r) for r in reader]
-    elif src_fmt == "json":
-        parsed = json.loads(raw_text)
-        if isinstance(parsed, dict):
-            parsed = [parsed]
-        if isinstance(parsed, list):
-            for item in parsed:
-                if isinstance(item, dict):
-                    rows.append({str(k): (json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)) for k, v in item.items()})
-                else:
-                    rows.append({"value": str(item)})
-            seen = set()
-            for r in rows:
-                for k in r.keys():
-                    if k not in seen:
-                        seen.add(k)
-                        headers.append(k)
-    elif src_fmt == "xml":
-        root = ET.fromstring(raw_text)
-        for child in list(root):
-            row = {}
-            if child.attrib:
-                row.update({f"@{k}": v for k, v in child.attrib.items()})
-            for sub in list(child):
-                row[sub.tag] = sub.text or ""
-            if not row and child.text:
-                row["value"] = child.text.strip()
-            rows.append(row)
-        seen = set()
-        for r in rows:
-            for k in r.keys():
-                if k not in seen:
-                    seen.add(k)
-                    headers.append(k)
-    else:
-        raise ValueError(f"Desteklenmeyen veri kaynak formatı: {src_fmt}")
-
-    ensure_parent(output_path)
-    if dst_fmt in ("csv", "tsv"):
-        delim = "\t" if dst_fmt == "tsv" else ","
-        buf = io.StringIO()
-        writer = csv.DictWriter(buf, fieldnames=headers, delimiter=delim, extrasaction="ignore")
-        writer.writeheader()
-        for r in rows:
-            writer.writerow(r)
-        Path(output_path).write_text(buf.getvalue(), encoding="utf-8-sig")
-    elif dst_fmt == "json":
-        Path(output_path).write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
-    elif dst_fmt == "xml":
-        root = ET.Element("records")
-        for r in rows:
-            rec = ET.SubElement(root, "record")
-            for k in headers:
-                safe_tag = re.sub(r"[^a-zA-Z0-9_-]", "_", k) or "field"
-                el = ET.SubElement(rec, safe_tag)
-                el.text = str(r.get(k, ""))
-        ET.indent(root, space="  ")
-        ET.ElementTree(root).write(output_path, encoding="utf-8", xml_declaration=True)
-    elif dst_fmt == "md":
-        lines = [
-            "| " + " | ".join(headers) + " |",
-            "| " + " | ".join("---" for _ in headers) + " |",
-        ]
-        for r in rows:
-            lines.append("| " + " | ".join(str(r.get(k, "")).replace("\n", " ") for k in headers) + " |")
-        Path(output_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
-    elif dst_fmt == "html":
-        th = "".join(f"<th>{html.escape(k)}</th>" for k in headers)
-        trs = [
-            "<tr>" + "".join(f"<td>{html.escape(str(r.get(k, '')))}</td>" for k in headers) + "</tr>"
-            for r in rows
-        ]
-        body = f"<table><thead><tr>{th}</tr></thead><tbody>{''.join(trs)}</tbody></table>"
-        Path(output_path).write_text(_wrap_html_doc("Tablo Dönüşümü", body), encoding="utf-8")
-    elif dst_fmt == "pdf":
-        th = "".join(f"<th>{html.escape(k)}</th>" for k in headers)
-        trs = [
-            "<tr>" + "".join(f"<td>{html.escape(str(r.get(k, '')))}</td>" for k in headers) + "</tr>"
-            for r in rows
-        ]
-        body = f"<h1>Tablo Raporu</h1><table><thead><tr>{th}</tr></thead><tbody>{''.join(trs)}</tbody></table>"
-        _render_html_to_pdf(_wrap_html_doc("Tablo Raporu", body), output_path)
-    else:
-        raise ValueError(f"Desteklenmeyen veri hedef formatı: {dst_fmt}")
 
 
 # ---------------------------------------------------------------------------
@@ -2150,19 +1946,8 @@ def action_doc_convert(req: dict) -> dict:
                 "textPreview": content[:15000] if dst_fmt == "tex" else None,
             }
 
-    # DOCX -> HTML / MD / TXT (PDF & Office targets fall through to office_engine for native Word COM)
-    if src_ext == "docx":
-        if dst_fmt == "html":
-            body = _docx_to_html_body(src)
-            Path(output_path).write_text(_wrap_html_doc(Path(src).stem, body), encoding="utf-8")
-            return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
-        if dst_fmt in ("md", "txt"):
-            txt = _docx_to_md_or_txt(src, dst_fmt)
-            Path(output_path).write_text(txt, encoding="utf-8")
-            return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
-
-    # Markdown / HTML / TXT / TEX conversions (Office targets fall through to office_engine)
-    if src_ext in ("md", "markdown", "html", "htm", "txt", "tex"):
+    # Markdown / HTML / TEX rich rendering (Office targets fall through to office_engine)
+    if src_ext in ("md", "markdown", "html", "htm", "tex"):
         raw = Path(src).read_text(encoding="utf-8-sig")
         if src_ext == "tex":
             if dst_fmt == "pdf":
@@ -2183,45 +1968,21 @@ def action_doc_convert(req: dict) -> dict:
                     if not cres.get("ok") or not os.path.exists(tmp_pdf):
                         return {"ok": False, "error": cres.get("error") or "LaTeX derlenemedi."}
                     return office_engine._render_pdf_to_images(tmp_pdf, output_path, dst_fmt, dpi, "sayfa")
-        if src_ext in ("md", "markdown") and dst_fmt in ("html", "pdf", "docx", "txt"):
+        if src_ext in ("md", "markdown") and dst_fmt in ("html", "pdf", "txt"):
             body = _markdown_to_html_body(raw)
             if dst_fmt == "html":
                 Path(output_path).write_text(_wrap_html_doc(Path(src).stem, body), encoding="utf-8")
             elif dst_fmt == "pdf":
                 _render_html_to_pdf(_wrap_html_doc(Path(src).stem, body), output_path)
-            elif dst_fmt == "docx":
-                _write_text_to_docx(raw, True, output_path)
             elif dst_fmt == "txt":
                 Path(output_path).write_text(_html_to_text(body), encoding="utf-8")
             return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
 
-        if src_ext in ("html", "htm") and dst_fmt in ("pdf", "txt", "md", "docx"):
-            if dst_fmt == "pdf":
-                _render_html_to_pdf(raw, output_path)
-            elif dst_fmt in ("txt", "md"):
-                Path(output_path).write_text(_html_to_text(raw), encoding="utf-8")
-            elif dst_fmt == "docx":
-                _write_text_to_docx(_html_to_text(raw), False, output_path)
+        if src_ext in ("html", "htm") and dst_fmt == "pdf":
+            _render_html_to_pdf(raw, output_path)
             return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
 
-        if src_ext == "txt" and dst_fmt in ("pdf", "html", "docx", "md"):
-            if dst_fmt == "pdf":
-                body = "".join(f"<p>{html.escape(ln)}</p>" if ln.strip() else "<br/>" for ln in raw.splitlines())
-                _render_html_to_pdf(_wrap_html_doc(Path(src).stem, body), output_path)
-            elif dst_fmt == "html":
-                body = "".join(f"<p>{html.escape(ln)}</p>" if ln.strip() else "<br/>" for ln in raw.splitlines())
-                Path(output_path).write_text(_wrap_html_doc(Path(src).stem, body), encoding="utf-8")
-            elif dst_fmt == "docx":
-                _write_text_to_docx(raw, False, output_path)
-            elif dst_fmt == "md":
-                Path(output_path).write_text(raw, encoding="utf-8")
-            return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
-
-    # Tabular data formats: CSV / TSV / JSON / XML -> non-Office targets
-    if src_ext in ("csv", "tsv", "json", "xml") and dst_fmt in ("csv", "tsv", "json", "xml", "md", "html", "pdf"):
-        _tabular_convert(src, output_path, src_ext, dst_fmt)
-        return {"ok": True, "outputPath": output_path, "outputSize": os.path.getsize(output_path)}
-
+    # md->docx/odt/..., html->txt/md/docx, txt->*, csv/tsv/json/xml->* are handled by office_engine (single implementation)
     # Office & OpenDocument dual-engine converter (Word/Excel/PowerPoint/Access/ODF/RTF/EML/MSG)
     if office_engine is not None and office_engine.can_handle(src_ext, dst_fmt, operation):
         return office_engine.convert_office(src, output_path, src_ext, dst_fmt, req)

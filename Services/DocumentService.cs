@@ -115,10 +115,22 @@ public sealed class DocumentService : IDisposable
         }
     }
 
-    public async Task<JsonElement> RunInteractiveAsync(
+    public Task<JsonElement> RunInteractiveAsync(
         object payload,
         CancellationToken ct = default,
         TimeSpan? timeout = null)
+        => RunOnWorkerAsync(payload, ct, timeout ?? TimeSpan.FromSeconds(45), linkCancellation: false);
+
+    // Batch-job path: cancelling ct kills the warm worker (it restarts on the next request); the job is not re-run.
+    public Task<JsonElement> RunWorkerJobAsync(object payload, CancellationToken ct, TimeSpan timeout)
+        => RunOnWorkerAsync(payload, ct, timeout, linkCancellation: true);
+
+    // shortcut: single shared warm worker; previews may queue behind batch jobs, add a dedicated job worker if that becomes noticeable.
+    private async Task<JsonElement> RunOnWorkerAsync(
+        object payload,
+        CancellationToken ct,
+        TimeSpan effectiveTimeout,
+        bool linkCancellation)
     {
         if (!_tools.DocEngineAvailable)
         {
@@ -127,10 +139,9 @@ public sealed class DocumentService : IDisposable
 
         if (_workerDisabled)
         {
-            return await RunEngineAsync(payload, ct, null, timeout ?? TimeSpan.FromSeconds(45));
+            return await RunEngineAsync(payload, ct, null, effectiveTimeout);
         }
 
-        var effectiveTimeout = timeout ?? TimeSpan.FromSeconds(45);
         await _workerLock.WaitAsync(ct);
         try
         {
@@ -157,8 +168,10 @@ public sealed class DocumentService : IDisposable
                     await worker.StandardInput.FlushAsync();
 
                     using var timeoutCts = new CancellationTokenSource(effectiveTimeout);
-                    // Intentionally do NOT link request ct so aborting a client preview doesn't kill the warm worker
-                    var responseLine = await worker.StandardOutput.ReadLineAsync(timeoutCts.Token);
+                    using var readCts = linkCancellation
+                        ? CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token)
+                        : null;
+                    var responseLine = await worker.StandardOutput.ReadLineAsync((readCts ?? timeoutCts).Token);
                     if (responseLine == null)
                     {
                         KillWorkerLocked();
@@ -173,6 +186,8 @@ public sealed class DocumentService : IDisposable
                 catch (OperationCanceledException)
                 {
                     KillWorkerLocked();
+                    if (linkCancellation && ct.IsCancellationRequested)
+                        throw new OperationCanceledException(ct);
                     throw new TimeoutException($"Belge motoru zaman aşımına uğradı ({Math.Max(1, (int)Math.Ceiling(effectiveTimeout.TotalSeconds))} sn).");
                 }
                 catch (IOException)

@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using MedyaStudyosu.Services;
 using MedyaStudyosu.Tests.Infrastructure;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace MedyaStudyosu.Tests.Tests;
 
@@ -9,8 +11,13 @@ namespace MedyaStudyosu.Tests.Tests;
 public sealed class ImageIntegrationTests
 {
     private readonly TestMediaFixture _fx;
+    private readonly ITestOutputHelper _output;
 
-    public ImageIntegrationTests(TestMediaFixture fx) => _fx = fx;
+    public ImageIntegrationTests(TestMediaFixture fx, ITestOutputHelper output)
+    {
+        _fx = fx;
+        _output = output;
+    }
 
     [Theory]
     [InlineData("webp", "image_lossy_q80")]
@@ -118,6 +125,69 @@ public sealed class ImageIntegrationTests
         ws.Verifier.VerifyFileAndSize(_fx.HighBitrateImageJpg, bigJpgHash, jKb.OutputPath!, expectSmallerThanSource: true);
         Assert.True(new FileInfo(jKb.OutputPath!).Length <= 46 * 1024, $"Expected <= ~45 KB, got {new FileInfo(jKb.OutputPath!).Length} B");
         await ws.Verifier.VerifyFullDecodeAsync(jKb.OutputPath!);
+
+        ws.Succeeded = true;
+    }
+
+    [Fact]
+    public async Task ImageBatch_20Files_AllComplete_ReportsThroughput()
+    {
+        using var ws = new TestWorkspace(_fx, nameof(ImageBatch_20Files_AllComplete_ReportsThroughput));
+        var fileIds = new List<string>(20);
+        for (int i = 0; i < 20; i++)
+        {
+            var (src, _) = await ws.RegisterSourceAsync(_fx.SampleImageJpg);
+            fileIds.Add(src.FileId);
+        }
+
+        var sw = Stopwatch.StartNew();
+        var jobIds = ws.JobService.StartJobs(new JobStartRequest
+        {
+            FileIds = fileIds,
+            Category = "image",
+            TargetFormat = "webp",
+            Quality = 80,
+        });
+        Assert.Equal(20, jobIds.Count);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        foreach (var id in jobIds)
+        {
+            var status = await ws.JobService.WaitForJobCompletionAsync(id, cts.Token);
+            var job = ws.JobService.GetJob(id)!;
+            Assert.True(status == "completed", $"Batch job {id} failed: {job.Error}");
+            Assert.NotNull(job.OutputPath);
+            Assert.True(File.Exists(job.OutputPath!) && new FileInfo(job.OutputPath!).Length > 0);
+        }
+        sw.Stop();
+        _output.WriteLine($"BATCH20 elapsed_ms={sw.ElapsedMilliseconds}");
+
+        ws.Succeeded = true;
+    }
+
+    [Fact]
+    public async Task DocumentService_WarmWorkerJob_CancelKillsWorker_AndNextCallRecovers()
+    {
+        using var ws = new TestWorkspace(_fx, nameof(DocumentService_WarmWorkerJob_CancelKillsWorker_AndNextCallRecovers));
+        var cancelOut = Path.Combine(ws.TempRoot, "cancel.png");
+        using var cts = new CancellationTokenSource();
+        cts.CancelAfter(20);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await ws.DocService.RunWorkerJobAsync(new
+            {
+                action = "image_process",
+                inputs = new[] { _fx.HighBitrateImagePng },
+                outputPath = cancelOut,
+                format = "png",
+                quality = 100,
+            }, cts.Token, TimeSpan.FromMinutes(2)));
+
+        var health = await ws.DocService.RunWorkerJobAsync(
+            new { action = "health" },
+            CancellationToken.None,
+            TimeSpan.FromSeconds(60));
+        Assert.True(health.GetProperty("ok").GetBoolean());
 
         ws.Succeeded = true;
     }

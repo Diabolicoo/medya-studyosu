@@ -12,3 +12,5 @@ MedyaStudyosu.Tests/bin/
 MedyaStudyosu.Tests/obj/
 __pycache__/
 *.pyc
+graphify-out/*
+!graphify-out/GRAPH_REPORT.md

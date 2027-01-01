@@ -272,4 +272,43 @@ public sealed class LocaleAndCommandBuilderUnitTests
         Assert.Equal(new string?[] { null }, calls);
         Assert.Equal((null, false), resCpu);
     }
+
+    [Fact]
+    public void JobsVersion_IncrementsOnRealChange_AndStaysUnchangedOnNoOp()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"MedyaJobsVerTest_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var outPath = Path.Combine(tempRoot, "out.webp");
+            File.WriteAllText(outPath, "ok");
+            var tools = new ToolLocator(customWorkRoot: tempRoot, customProjectRoot: tempRoot);
+            var svc = new MediaJobService(tools, new DocumentService(tools), new JobStore(tools), new HardwareEncoderService(tools));
+
+            var v0 = svc.JobsVersion;
+            var job = svc.RegisterCompletedDirectJob("a.png", "image", "webp", 10, outPath);
+            var v1 = svc.JobsVersion;
+            Assert.True(v1 > v0);
+
+            job.Progress = 42.5;
+            var v2 = svc.JobsVersion;
+            Assert.True(v2 > v1);
+
+            job.Progress = 42.5;
+            job.Status = "completed";
+            job.Error = null;
+            Assert.Equal(v2, svc.JobsVersion);
+
+            Assert.Equal(1, svc.ClearHistory());
+            var v3 = svc.JobsVersion;
+            Assert.True(v3 > v2);
+
+            Assert.Equal(0, svc.ClearHistory());
+            Assert.Equal(v3, svc.JobsVersion);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
 }

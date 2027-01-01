@@ -40,17 +40,66 @@ public sealed class MediaJob
     public required string Category { get; init; }
     public required string TargetFormat { get; set; }
     public required long OriginalSize { get; init; }
-    public string Status { get; set; } = "queued"; // queued | running | completed | failed | cancelled
-    public double Progress { get; set; }
-    public string Speed { get; set; } = "";
-    public long? OutputSize { get; set; }
-    public string? OutputFileName { get; set; }
-    public string? OutputPath { get; set; }
+    internal static long _version = 1;
+    internal static void BumpVersion() => Interlocked.Increment(ref _version);
+
+    private string _status = "queued"; // queued | running | completed | failed | cancelled
+    private double _progress;
+    private string _speed = "";
+    private long? _outputSize;
+    private string? _outputFileName;
+    private string? _outputPath;
+    private string? _error;
+    private string? _engineNote;
+    private DateTime? _completedAt;
+
+    public string Status
+    {
+        get => _status;
+        set { if (_status == value) return; _status = value; BumpVersion(); }
+    }
+    public double Progress
+    {
+        get => _progress;
+        set { if (_progress.Equals(value)) return; _progress = value; BumpVersion(); }
+    }
+    public string Speed
+    {
+        get => _speed;
+        set { if (_speed == value) return; _speed = value; BumpVersion(); }
+    }
+    public long? OutputSize
+    {
+        get => _outputSize;
+        set { if (_outputSize == value) return; _outputSize = value; BumpVersion(); }
+    }
+    public string? OutputFileName
+    {
+        get => _outputFileName;
+        set { if (_outputFileName == value) return; _outputFileName = value; BumpVersion(); }
+    }
+    public string? OutputPath
+    {
+        get => _outputPath;
+        set { if (_outputPath == value) return; _outputPath = value; BumpVersion(); }
+    }
     public string? OutputStem { get; set; }
-    public string? Error { get; set; }
-    public string? EngineNote { get; set; }
+    public string? Error
+    {
+        get => _error;
+        set { if (_error == value) return; _error = value; BumpVersion(); }
+    }
+    public string? EngineNote
+    {
+        get => _engineNote;
+        set { if (_engineNote == value) return; _engineNote = value; BumpVersion(); }
+    }
     public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
-    public DateTime? CompletedAt { get; set; }
+    public DateTime? CompletedAt
+    {
+        get => _completedAt;
+        set { if (_completedAt == value) return; _completedAt = value; BumpVersion(); }
+    }
 
     public double? SavingsPercent
     {
@@ -171,16 +220,22 @@ public sealed class MediaJobService
         _store = store;
         _hw = hw;
 
+        bool restoredAny = false;
         foreach (var restored in _store.Load())
         {
             restored.Completion.TrySetResult(restored.Status);
             _jobs[restored.JobId] = restored;
+            restoredAny = true;
         }
+        if (restoredAny) MediaJob.BumpVersion();
     }
+
+    public long JobsVersion => Volatile.Read(ref MediaJob._version);
 
     public UploadedFileInfo RegisterFile(UploadedFileInfo info)
     {
         _files[info.FileId] = info;
+        MediaJob.BumpVersion();
         return info;
     }
 
@@ -256,6 +311,7 @@ public sealed class MediaJobService
             .Select(j => j.FileId)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+        bool changed = false;
         foreach (var kv in _files.ToArray())
         {
             var f = kv.Value;
@@ -264,6 +320,7 @@ public sealed class MediaJobService
 
             if (_files.TryRemove(kv.Key, out _))
             {
+                changed = true;
                 try
                 {
                     if (File.Exists(f.StoredPath) && _tools.IsPathInside(_tools.TempUploadsDir, f.StoredPath))
@@ -282,8 +339,10 @@ public sealed class MediaJobService
 
         foreach (var old in finished)
         {
-            _jobs.TryRemove(old.JobId, out _);
+            if (_jobs.TryRemove(old.JobId, out _))
+                changed = true;
         }
+        if (changed) MediaJob.BumpVersion();
     }
 
     public int ClearHistory()
@@ -297,6 +356,7 @@ public sealed class MediaJobService
                     count++;
             }
         }
+        if (count > 0) MediaJob.BumpVersion();
         _store.ScheduleSave(GetAllJobs());
         return count;
     }
@@ -321,6 +381,7 @@ public sealed class MediaJobService
         };
         job.Completion.TrySetResult("completed");
         _jobs[job.JobId] = job;
+        MediaJob.BumpVersion();
         _store.ScheduleSave(GetAllJobs());
         return job;
     }
@@ -657,6 +718,7 @@ public sealed class MediaJobService
                 job.ExactStem = true;
             }
             _jobs[job.JobId] = job;
+            MediaJob.BumpVersion();
             started.Add(job.JobId);
             _ = Task.Run(() => ExecuteMultiFileJobAsync(job, files, req));
             return started;
@@ -698,6 +760,7 @@ public sealed class MediaJobService
                 ExactStem = exactStem,
             };
             _jobs[job.JobId] = job;
+            MediaJob.BumpVersion();
             started.Add(job.JobId);
             _ = Task.Run(() => ExecuteSingleJobAsync(job, f, req));
         }

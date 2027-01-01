@@ -4,6 +4,7 @@
 
 - **PC (Windows):** .NET 10 + WebView2 masaüstü uygulaması, FFmpeg / ffprobe, PyMuPDF / Pillow / Matplotlib ve çift motorlu Office dönüştürücü (Microsoft Office COM veya saf Python yedeği) — *bu depo*
 - **Android:** Kotlin + Jetpack Compose + Media3 Transformer + `pdfbox-android` — [medya-studyosu-android](https://github.com/Diabolicoo/medya-studyosu-android)
+- **Mimari Özet Raporu:** [graphify-out/GRAPH_REPORT.md](graphify-out/GRAPH_REPORT.md)
 
 ---
 
@@ -53,6 +54,7 @@ dotnet publish .\MedyaStudyosu.csproj -c Release -o .\publish
 - **Sıcak Python işçisi (`--serve`):** `image_process` ve COM/OCR gerektirmeyen hızlı `doc_convert` işleri `SemaphoreSlim(1,1)` ile serileştirilen sıcak `--serve` işçisi (`RunWorkerJobAsync`) üzerinden çalışır; çökme durumunda otomatik yeniden başlar, iptalde işçiyi sonlandırıp bir sonraki istekte yeniler.
   - 20 dosyalık `JPG → WEBP` toplu iş süresi: **39.407 ms** (soğuk) → **5.404 ms** (sıcak, **~7,3× daha hızlı**).
 - **Tekilleştirilmiş motor & GPU yedekleme:** `doc_engine.py` içindeki kopya DOCX/tablo yardımcıları kaldırılıp `office_engine.py`'ye yönlendirildi; dışa aktarma dalları `_export_doc_model` / `_export_sheets` ile birleştirildi. Video ve `video_concat` GPU→CPU yedek/zaman aşımı akışı tek `RunWithGpuFallbackAsync` yardımcısında toplandı.
+- **SSE sürüm kapısı (`/api/jobs/stream`):** `MediaJobService.JobsVersion` (`Interlocked` monotonik sayaç) sayesinde iş durumu değişmediğinde her 400 ms turda sıralama, DTO dönüşümü ve JSON serileştirme atlanır; 15 sn'lik `: ping` heartbeat bağımsız olarak korunur.
 
 ---
 
@@ -64,10 +66,10 @@ Tüm cihazsız PC (.NET xUnit + Python Office/PDF/LaTeX) ve Android (JVM Unit) t
 
 | Paket | Toplam | Başarılı | Başarısız | Atlanan | Not |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **PC (.NET xUnit)** | 62 | 61 | 0 | 1 | `h264_qsv` donanımı bu makinede mevcut değil |
-| **Android JVM Unit** | 16 | 16 | 0 | 0 | — |
+| **PC (.NET xUnit)** | 63 | 62 | 0 | 1 | `h264_qsv` donanımı bu makinede mevcut değil |
+| **Android JVM Unit** | 25 | 25 | 0 | 0 | — |
 | **PC Python (Office/PDF/LaTeX)** | 12 | 12 | 0 | 0 | `test_01`–`test_12`, `0 WinError 32` |
-| **Toplam** | **90** | **89** | **0** | **1** | Tüm etkin paketler yeşil geçti |
+| **Toplam** | **100** | **99** | **0** | **1** | Tüm etkin paketler yeşil geçti |
 
 ### Kullanım
 

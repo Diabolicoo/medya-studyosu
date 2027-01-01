@@ -458,6 +458,7 @@ app.MapGet("/api/jobs/stream", async (HttpContext ctx, CancellationToken ct) =>
     ctx.Response.Headers["X-Accel-Buffering"] = "no";
 
     var webJsonOpts = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+    long lastVersion = -1;
     string? lastJson = null;
     var lastPing = DateTime.UtcNow;
 
@@ -465,17 +466,23 @@ app.MapGet("/api/jobs/stream", async (HttpContext ctx, CancellationToken ct) =>
     {
         while (!ct.IsCancellationRequested)
         {
-            var payload = new { jobs = jobService.GetAllJobs().Select(j => MapJobDto(j, jobService)).ToList() };
-            var json = JsonSerializer.Serialize(payload, webJsonOpts);
-
-            if (!string.Equals(json, lastJson, StringComparison.Ordinal))
+            var ver = jobService.JobsVersion;
+            if (ver != lastVersion)
             {
-                await ctx.Response.WriteAsync($"data: {json}\n\n", ct);
-                await ctx.Response.Body.FlushAsync(ct);
-                lastJson = json;
-                lastPing = DateTime.UtcNow;
+                var payload = new { jobs = jobService.GetAllJobs().Select(j => MapJobDto(j, jobService)).ToList() };
+                var json = JsonSerializer.Serialize(payload, webJsonOpts);
+                lastVersion = ver;
+
+                if (!string.Equals(json, lastJson, StringComparison.Ordinal))
+                {
+                    await ctx.Response.WriteAsync($"data: {json}\n\n", ct);
+                    await ctx.Response.Body.FlushAsync(ct);
+                    lastJson = json;
+                    lastPing = DateTime.UtcNow;
+                }
             }
-            else if ((DateTime.UtcNow - lastPing).TotalSeconds >= 15)
+
+            if ((DateTime.UtcNow - lastPing).TotalSeconds >= 15)
             {
                 await ctx.Response.WriteAsync(": ping\n\n", ct);
                 await ctx.Response.Body.FlushAsync(ct);
